@@ -132,8 +132,32 @@ margin is small. Both tools still have errors of several degrees.
 
 ## Quick start
 
-Want an app with windows and buttons? Download the [desktop app](#desktop-app):
-there is nothing to install. For the command line you need [Rust](https://rustup.rs) 1.85 or later. From a copy of this repository:
+Download one file from the [latest release](https://github.com/salvatore-biotech/PrimerDesign/releases/latest),
+open it, paste a sequence and press **Design primers**. Nothing to install.
+
+- **Windows 10 and 11:** download
+  [PrimerDesign-windows-x64.exe](https://github.com/salvatore-biotech/PrimerDesign/releases/latest/download/PrimerDesign-windows-x64.exe)
+  and double-click it. If "Windows protected your PC" appears, choose *More info*,
+  then *Run anyway*.
+- **macOS, Apple Silicon and Intel:** download
+  [PrimerDesign-macos-universal.zip](https://github.com/salvatore-biotech/PrimerDesign/releases/latest/download/PrimerDesign-macos-universal.zip),
+  double-click it to extract the app and open the app. macOS blocks it the first
+  time: go to *System Settings > Privacy & Security* and choose *Open Anyway*.
+- **Linux, x86-64:** download
+  [PrimerDesign-linux-x86_64.AppImage](https://github.com/salvatore-biotech/PrimerDesign/releases/latest/download/PrimerDesign-linux-x86_64.AppImage),
+  then in the download folder:
+
+  ```sh
+  chmod +x PrimerDesign-linux-x86_64.AppImage
+  ./PrimerDesign-linux-x86_64.AppImage
+  ```
+
+The warnings appear because the app is not signed with a paid Apple or Microsoft
+certificate.
+
+### Command line
+
+You need [Rust](https://rustup.rs) 1.85 or later. From a copy of this repository:
 
 ```sh
 cargo install --path crates/primerdesign-cli
@@ -185,17 +209,8 @@ get the primer pairs with amplicon map, hairpin and dimer views and melting
 curves, with optional qPCR probes and a mispriming library. Results are exported
 as CSV, TSV, FASTA or PDF. Everything runs on your computer.
 
-Download one file and open it. Nothing to install, not even Rust:
-
-| System | File | First start |
-|---|---|---|
-| Windows 10 and 11 | [PrimerDesign-windows-x64.exe](https://github.com/salvatore-biotech/PrimerDesign/releases/latest/download/PrimerDesign-windows-x64.exe) | If "Windows protected your PC" appears: *More info*, then *Run anyway* |
-| macOS, Apple Silicon and Intel | [PrimerDesign-macos-universal.zip](https://github.com/salvatore-biotech/PrimerDesign/releases/latest/download/PrimerDesign-macos-universal.zip) | Unzip and open the app once. macOS blocks it: go to *System Settings > Privacy & Security* and choose *Open Anyway* |
-| Linux, x86-64 | [PrimerDesign-linux-x86_64.AppImage](https://github.com/salvatore-biotech/PrimerDesign/releases/latest/download/PrimerDesign-linux-x86_64.AppImage) | Allow it to run: *Properties > Executable*, or `chmod +x` |
-
-The warnings appear because the app is not signed with a paid Apple or Microsoft
-certificate. The files are built from this repository by
-[GitHub Actions](.github/workflows/desktop.yml).
+To download and open it, see the [quick start](#quick-start). The files are built
+from this repository by [GitHub Actions](.github/workflows/desktop.yml).
 
 On Windows the app uses Microsoft's WebView2, which is part of Windows 11 and of
 up-to-date Windows 10; if it is missing, the app says where to get it. On Linux
