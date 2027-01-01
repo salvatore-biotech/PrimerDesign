@@ -1,0 +1,24 @@
+[package]
+name = "primerdesign-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+primerdesign-cli = { path = "../crates/primerdesign-cli" }
+primerdesign-core = { path = "../crates/primerdesign-core" }
+
+[[bin]]
+name = "boulder"
+path = "fuzz_targets/boulder.rs"
+test = false
+doc = false
+bench = false
+
+# Not a member of the main workspace: it needs a nightly toolchain.
+[workspace]

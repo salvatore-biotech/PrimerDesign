@@ -1,0 +1,21 @@
+[package]
+name = "primerdesign-engine"
+description = "Parallel primer pair design, top-k selection and multiplex optimization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hashbrown.workspace = true
+primerdesign-core.workspace = true
+primerdesign-dp.workspace = true
+primerdesign-masker.workspace = true
+primerdesign-thermo.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

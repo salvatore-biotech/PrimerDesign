@@ -1,0 +1,23 @@
+[package]
+name = "primerdesign-dp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "PrimerDesign: thermodynamic and classic dynamic programming"
+
+[lints]
+workspace = true
+
+[dependencies]
+primerdesign-core.workspace = true
+primerdesign-thermo.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion = "0.5"
+dhat = "0.3"
+
+[[bench]]
+name = "dp"
+harness = false

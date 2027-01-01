@@ -1,0 +1,20 @@
+[package]
+name = "primerdesign-masker"
+description = "K-mer based template masking, SNP masking and specificity checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+memmap2.workspace = true
+primerdesign-core.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+# Not inherited from the workspace: `forbid` cannot be lifted for the one
+# memory-mapping module, so this crate denies and allows it there only.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"

@@ -1,0 +1,32 @@
+[package]
+name = "primerdesign-cli"
+description = "The `primerdesign` command line tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "primerdesign_cli"
+
+[[bin]]
+name = "primerdesign"
+path = "src/bin/primerdesign.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon.workspace = true
+primerdesign-core.workspace = true
+primerdesign-dp.workspace = true
+primerdesign-engine = { path = "../primerdesign-engine", version = "0.1.0" }
+primerdesign-masker.workspace = true
+primerdesign-thermo.workspace = true
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

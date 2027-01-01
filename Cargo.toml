@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "benchmarks"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+primerdesign-core = { path = "crates/primerdesign-core", version = "0.1.0" }
+primerdesign-thermo = { path = "crates/primerdesign-thermo", version = "0.1.0" }
+primerdesign-dp = { path = "crates/primerdesign-dp", version = "0.1.0" }
+primerdesign-masker = { path = "crates/primerdesign-masker", version = "0.1.0" }
+memmap2 = "0.9"
+thiserror = "2"
+proptest = "1"
+rayon = "1"
+hashbrown = "0.15"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+# Tests run the DP on whole templates: unoptimized they take minutes.
+[profile.test]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 2

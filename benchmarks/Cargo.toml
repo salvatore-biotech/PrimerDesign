@@ -1,0 +1,20 @@
+[package]
+name = "primerdesign-benchmarks"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+criterion = "0.5"
+primerdesign-core.workspace = true
+primerdesign-engine = { path = "../crates/primerdesign-engine" }
+primerdesign-thermo.workspace = true
+
+[[bench]]
+name = "pipeline"
+harness = false
+
+[lints]
+workspace = true
