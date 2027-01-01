@@ -66,6 +66,7 @@ fn accounted(s: &OligoStats) -> u64 {
     s.excluded_region
         + s.ambiguous
         + s.gc
+        + s.gc_clamp
         + s.poly_x
         + s.tm
         + s.masked
@@ -180,7 +181,8 @@ fn with_probes_and_a_mispriming_library() {
             .unwrap()
             .concrete()
             .unwrap();
-        let library = MisprimingLibrary::new(vec![repeat], 12.0).unwrap();
+        // 11, so that 12 nt shared with the repeat already reject a primer.
+        let library = MisprimingLibrary::new(vec![repeat], 11.0).unwrap();
         let sites = Sites {
             library: Some(&library),
             ..Sites::default()

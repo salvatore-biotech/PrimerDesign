@@ -51,6 +51,8 @@ pub struct OligoStats {
     pub ambiguous: u64,
     /// GC % out of bounds.
     pub gc: u64,
+    /// No G/C clamp at the 3' end.
+    pub gc_clamp: u64,
     /// Homopolymer too long.
     pub poly_x: u64,
     /// Tm out of bounds.
@@ -78,6 +80,7 @@ impl OligoStats {
         self.excluded_region += o.excluded_region;
         self.ambiguous += o.ambiguous;
         self.gc += o.gc;
+        self.gc_clamp += o.gc_clamp;
         self.poly_x += o.poly_x;
         self.tm += o.tm;
         self.masked += o.masked;
@@ -277,6 +280,11 @@ impl Context<'_> {
         if !(self.config.min_gc_percent..=self.config.max_gc_percent).contains(&gc_percent) {
             reject!(gc);
         }
+        // The primer is 5'→3' on either strand: its 3' end is the tail.
+        let mut clamp = primer.iter().rev().take(self.config.gc_clamp);
+        if !clamp.all(|b| matches!(b, Base::G | Base::C)) {
+            reject!(gc_clamp);
+        }
         if longest_run(primer) > self.config.max_poly_x {
             reject!(poly_x);
         }
@@ -350,7 +358,8 @@ impl Context<'_> {
             Objective::Tm => (tm - bounds.opt).abs(),
         };
         let penalty = distance
-            + self.settings.length_weight * len.abs_diff(self.config.primer_len.opt) as f64;
+            + self.settings.length_weight * len.abs_diff(self.config.primer_len.opt) as f64
+            + self.settings.gc_weight * (gc_percent - self.config.opt_gc_percent).abs();
         Ok(Some(Candidate {
             start: range.start as u32,
             len: len as u8,

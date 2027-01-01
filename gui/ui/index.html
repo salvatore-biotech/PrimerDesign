@@ -18,6 +18,9 @@
     <div class="row two"><label for="product-min">Product (bp)</label>
       <input id="product-min" type="number" value="100" title="Minimum" aria-label="Minimum product size" required>
       <input id="product-max" type="number" value="300" title="Maximum" aria-label="Maximum product size" required></div>
+    <label class="check"><input id="qpcr-on" type="checkbox"> qPCR settings</label>
+    <p id="qpcr-note" class="note" hidden>Starting values for a generic master mix.
+      <strong>Adapt Mg²⁺, salts and dNTP to your master mix.</strong></p>
 
     <label for="preset">Polymerase</label>
     <select id="preset">
@@ -50,10 +53,19 @@
         <input id="tm-min" type="number" step="0.1" value="57" aria-label="Minimum Tm" required>
         <input id="tm-opt" type="number" step="0.1" value="60" aria-label="Optimal Tm" required>
         <input id="tm-max" type="number" step="0.1" value="63" aria-label="Maximum Tm" required></div>
+      <div class="row"><span>Max ΔTm (°C)</span>
+        <span></span><span></span>
+        <input id="tm-diff" type="number" step="0.1" value="3" min="0" aria-label="Maximum Tm difference" required></div>
       <div class="row"><span>GC (%)</span>
         <input id="gc-min" type="number" step="1" value="20" aria-label="Minimum GC" required>
-        <span></span>
+        <input id="gc-opt" type="number" step="1" value="50" aria-label="Optimal GC" required>
         <input id="gc-max" type="number" step="1" value="80" aria-label="Maximum GC" required></div>
+      <div class="row" title="G/C bases required at the 3′ end; 0 = off"><span>GC clamp (3′)</span>
+        <input id="gc-clamp" type="number" value="1" min="0" max="5" aria-label="GC clamp" required>
+        <span></span><span></span></div>
+      <div class="row" title="Longest run of a single base"><span>Max poly-X</span>
+        <span></span><span></span>
+        <input id="max-poly-x" type="number" value="4" min="1" aria-label="Maximum poly-X" required></div>
       <div class="row"><span>Pairs</span>
         <input id="num-return" type="number" value="5" min="1" max="100" aria-label="Number of pairs" required></div>
     </details>

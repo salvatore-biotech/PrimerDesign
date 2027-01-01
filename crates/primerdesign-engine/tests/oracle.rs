@@ -113,6 +113,18 @@ fn expected(s: &Scenario) -> Expected {
                     st.gc += 1;
                     continue;
                 }
+                // The 3' bases, read from the template: the reverse primer
+                // ends at the left edge of its region, on the other strand.
+                let clamp = s.config.gc_clamp;
+                let three_prime = if side == 0 {
+                    &template[end - clamp..end]
+                } else {
+                    &template[start..start + clamp]
+                };
+                if three_prime.iter().any(|b| matches!(b, Base::A | Base::T)) {
+                    st.gc_clamp += 1;
+                    continue;
+                }
                 if primer
                     .windows(s.config.max_poly_x + 1)
                     .any(|w| w.iter().all(|&b| b == w[0]))
@@ -179,7 +191,8 @@ fn expected(s: &Scenario) -> Expected {
                     end,
                     tm,
                     penalty: distance
-                        + s.settings.length_weight * len.abs_diff(s.config.primer_len.opt) as f64,
+                        + s.settings.length_weight * len.abs_diff(s.config.primer_len.opt) as f64
+                        + s.settings.gc_weight * (gc - s.config.opt_gc_percent).abs(),
                     sequence: primer,
                 });
             }
@@ -324,7 +337,8 @@ fn defaults_match_the_brute_force() {
 // Limits tight enough that each filter rejects something, on both strands.
 #[test]
 fn every_filter_matches_the_brute_force() {
-    let mut s = scenario(400, 3);
+    // Long enough that every filter still rejects something behind the clamp.
+    let mut s = scenario(1000, 3);
     s.settings.min_hairpin_dg = -0.2;
     s.settings.min_dimer_dg = -5.5;
     s.settings.min_end_dimer_dg = -3.0;
@@ -332,15 +346,18 @@ fn every_filter_matches_the_brute_force() {
     s.config.max_poly_x = 3;
     s.config.min_gc_percent = 40.0;
     s.config.max_gc_percent = 60.0;
-    for i in (0..400).step_by(17) {
+    s.config.gc_clamp = 2;
+    for i in (0..995).step_by(17) {
         s.mask.forward[i] = true;
         s.mask.reverse[i + 5] = true;
     }
-    s.snps = SnpSet::new(&[50..51, 200..201, 333..334], 400).unwrap();
+    let variants: Vec<_> = (50..1000).step_by(41).map(|i| i..i + 1).collect();
+    s.snps = SnpSet::new(&variants, 1000).unwrap();
     let (want, _) = check(&s);
     for st in want.stats {
         let counts = [
             st.gc,
+            st.gc_clamp,
             st.poly_x,
             st.tm,
             st.masked,

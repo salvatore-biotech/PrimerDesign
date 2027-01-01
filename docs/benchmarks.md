@@ -1,7 +1,7 @@
 # PrimerDesign and Primer3: measurements
 
 Timings measured on 1 January 2027 with `benchmarks/compare_primer3.py`: PrimerDesign
-0.1.0 and primer3-py 2.4.0, Python 3.13, one shared x86_64 virtual machine with
+0.1.0 with the GC clamp and the optimal GC % added after that release, and primer3-py 2.4.0, Python 3.13, one shared x86_64 virtual machine with
 4 cores. Timings on a shared machine are noisy: read them as orders of
 magnitude. primer3-py is used only as a black box.
 
@@ -73,22 +73,22 @@ way, and on a busy machine the two can swap places.
 
 ## Whole design
 
-Product 100 to 300 bp, 5 pairs, primer length, Tm, GC, homopolymer and salt
-limits set to the same values, and returned pairs at least 3 nt apart at each
+Product 100 to 300 bp, 5 pairs, primer length, Tm, GC, GC clamp (1),
+homopolymer (4) and salt limits set to the same values, and returned pairs at least 3 nt apart at each
 3' end in both; median of 5 random templates per size. The
 penalty functions and the structure thresholds are each tool's own.
 
 | Template | Tool | Time ms | Pairs returned | Peak memory MB |
 |---|---|---:|---:|---:|
-| 1 kb | PrimerDesign, 1 thread | 10 | 25/25 | 21 |
-| 1 kb | PrimerDesign, 4 threads | 5 | 25/25 | 22 |
-| 1 kb | primer3-py (single-threaded) | 18 | 25/25 | 23 |
-| 10 kb | PrimerDesign, 1 thread | 43 | 25/25 | 28 |
-| 10 kb | PrimerDesign, 4 threads | 19 | 25/25 | 30 |
-| 10 kb | primer3-py (single-threaded) | 88 | 25/25 | 34 |
-| 100 kb | PrimerDesign, 1 thread | 409 | 25/25 | 101 |
-| 100 kb | PrimerDesign, 4 threads | 198 | 25/25 | 130 |
-| 100 kb | primer3-py (single-threaded) | 832 | 25/25 | 147 |
+| 1 kb | PrimerDesign, 1 thread | 7 | 25/25 | 22 |
+| 1 kb | PrimerDesign, 4 threads | 4 | 25/25 | 21 |
+| 1 kb | primer3-py (single-threaded) | 11 | 25/25 | 23 |
+| 10 kb | PrimerDesign, 1 thread | 24 | 25/25 | 27 |
+| 10 kb | PrimerDesign, 4 threads | 12 | 25/25 | 31 |
+| 10 kb | primer3-py (single-threaded) | 44 | 25/25 | 28 |
+| 100 kb | PrimerDesign, 1 thread | 223 | 25/25 | 81 |
+| 100 kb | PrimerDesign, 4 threads | 113 | 25/25 | 99 |
+| 100 kb | primer3-py (single-threaded) | 375 | 25/25 | 81 |
 
 Primer3 ran with its default thermodynamic alignment checks and its default
 `santalucia` salt correction (PrimerDesign uses Owczarzy when there is Mg²⁺, so
@@ -97,9 +97,9 @@ with both modules loaded.
 
 PrimerDesign rejects hairpins still formed at the annealing temperature (55 °C
 by default), Primer3 those above 47 °C, each with its own model. Given the pairs
-PrimerDesign picks on 300 random templates, Primer3 accepts 1122 of 1500 and
-rejects the others for a hairpin (`benchmarks/verify_primer3.py`); with the
-earlier 47 °C limit in PrimerDesign it accepted 1311. The next section shows
+PrimerDesign picks on 300 random templates, Primer3 accepts 1099 of 1500 and
+rejects the others for a hairpin (`benchmarks/verify_primer3.py`); with a
+47 °C limit in PrimerDesign it accepts 1298. The next section shows
 what that stricter limit costs on primers that work.
 
 PrimerDesign folds hairpins and self-dimers only for the primers of pairs it
@@ -143,6 +143,24 @@ How to read it:
 - The pairs had passed the design rules of their authors, so they say little
   about very bad primers. Only one annealing temperature was tested.
 
+GC clamp, homopolymers and GC %, on the same pairs (`ok` only):
+
+| Filter | Rice pairs rejected | Medicago pairs rejected |
+|---|---:|---:|
+| GC clamp 1 on both primers (default) | 85.3 % | 77.2 % |
+| GC clamp 2 | 96.3 % | 94.1 % |
+| No run longer than 4 (default) | 6.3 % | 0 % |
+| No run longer than 3 | 28.6 % | 0 % |
+
+- Judging by the sequences, the authors did not require a clamp: a random primer pair
+  lacks it about three times in four. Pairs with the clamp were 1.5 (rice) and
+  2.2 (Medicago) points more efficient, and it did not separate failed pairs from
+  working ones. It is a conventional design rule, not one these data call for:
+  `--gc-clamp 0` turns it off when a template leaves few candidates.
+- Runs of 5 or more cost no efficiency in rice; Medicago has no run above 3.
+- Distance from 50 % GC goes with a slightly lower efficiency (rank correlation
+  −0.04 and −0.08): the optimum has a small weight, 0.05 per percentage point.
+
 Primer dimers: on 319 pairs checked on gels (Johnston et al. 2019; 52 with a
 dimer) the most stable duplex holding a 3' end separates the two groups with an
 area under the curve of 0.84. The default limit of −6 kcal/mol catches about a
@@ -171,15 +189,15 @@ strand of the probe that satisfies it.
 
 | Template | Tool | Time ms | Pairs returned | Peak memory MB |
 |---|---|---:|---:|---:|
-| 1 kb | PrimerDesign, 1 thread | 22 | 25/25 | 21 |
-| 1 kb | PrimerDesign, 4 threads | 15 | 25/25 | 22 |
-| 1 kb | primer3-py (single-threaded) | 131 | 25/25 | 24 |
-| 10 kb | PrimerDesign, 1 thread | 78 | 25/25 | 29 |
-| 10 kb | PrimerDesign, 4 threads | 35 | 25/25 | 33 |
-| 10 kb | primer3-py (single-threaded) | 351 | 25/25 | 41 |
-| 100 kb | PrimerDesign, 1 thread | 738 | 25/25 | 106 |
-| 100 kb | PrimerDesign, 4 threads | 278 | 25/25 | 115 |
-| 100 kb | primer3-py (single-threaded) | 1542 | 25/25 | 213 |
+| 1 kb | PrimerDesign, 1 thread | 15 | 25/25 | 21 |
+| 1 kb | PrimerDesign, 4 threads | 12 | 25/25 | 22 |
+| 1 kb | primer3-py (single-threaded) | 109 | 25/25 | 24 |
+| 10 kb | PrimerDesign, 1 thread | 54 | 25/25 | 27 |
+| 10 kb | PrimerDesign, 4 threads | 29 | 25/25 | 31 |
+| 10 kb | primer3-py (single-threaded) | 199 | 25/25 | 35 |
+| 100 kb | PrimerDesign, 1 thread | 442 | 25/25 | 87 |
+| 100 kb | PrimerDesign, 4 threads | 194 | 25/25 | 95 |
+| 100 kb | primer3-py (single-threaded) | 1028 | 25/25 | 148 |
 
 ## Larger requests
 
@@ -188,15 +206,15 @@ thread. The "pairs returned" column is the total over the 5 templates.
 
 | Template | Pairs asked | PrimerDesign ms | primer3-py ms | Pairs returned (PrimerDesign / primer3-py) |
 |---:|---:|---:|---:|---:|
-| 1 kb | 20 | 74 | 42 | 100 / 100 |
-| 1 kb | 50 | 102 | 98 | 250 / 250 |
-| 1 kb | 100 | 191 | 234 | 500 / 500 |
-| 10 kb | 20 | 86 | 125 | 100 / 100 |
-| 10 kb | 50 | 116 | 185 | 250 / 250 |
-| 10 kb | 100 | 125 | 289 | 500 / 500 |
-| 100 kb | 20 | 394 | 910 | 100 / 100 |
-| 100 kb | 50 | 497 | 1104 | 250 / 250 |
-| 100 kb | 100 | 491 | 1406 | 500 / 500 |
+| 1 kb | 20 | 54 | 32 | 100 / 100 |
+| 1 kb | 50 | 86 | 81 | 250 / 250 |
+| 1 kb | 100 | 128 | 185 | 500 / 500 |
+| 10 kb | 20 | 60 | 76 | 100 / 100 |
+| 10 kb | 50 | 90 | 125 | 250 / 250 |
+| 10 kb | 100 | 96 | 207 | 500 / 500 |
+| 100 kb | 20 | 240 | 464 | 100 / 100 |
+| 100 kb | 50 | 305 | 566 | 250 / 250 |
+| 100 kb | 100 | 317 | 784 | 500 / 500 |
 
 On a 1 kb template Primer3 is faster for 20 and 50 pairs (barely for 50). For 20
 and 50
@@ -211,10 +229,10 @@ whole command, program start and file reading included.
 
 | Library | Template | PrimerDesign ms | primer3-py ms | Pairs (PrimerDesign / primer3-py) |
 |---:|---:|---:|---:|---:|
-| 10 kb | 1 kb | 14 | 38 | 25 / 25 |
-| 10 kb | 10 kb | 49 | 110 | 25 / 25 |
-| 100 kb | 1 kb | 23 | 201 | 25 / 25 |
-| 100 kb | 10 kb | 58 | 360 | 25 / 25 |
+| 10 kb | 1 kb | 13 | 28 | 25 / 25 |
+| 10 kb | 10 kb | 34 | 66 | 25 / 25 |
+| 100 kb | 1 kb | 23 | 163 | 25 / 25 |
+| 100 kb | 10 kb | 43 | 268 | 25 / 25 |
 
 Random libraries reject few primers. Real repeat libraries were not measured.
 

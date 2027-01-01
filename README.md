@@ -45,7 +45,10 @@ filters: rice ([Caldana et al. 2007](https://doi.org/10.1186/1746-4811-3-7)) and
 | **PrimerDesign, default (Taq: 55 °C)** | **12.6 %** | **4.4 %** |
 
 PrimerDesign rows count its whole hairpin filter, including the rejection of
-hairpins below −3 kcal/mol at 37 °C in 1 M Na⁺.
+hairpins below −3 kcal/mol at 37 °C in 1 M Na⁺. The table is about hairpins
+only: the default GC clamp is a separate rule that most of these pairs were not
+designed for ([details](docs/benchmarks.md#primers-tested-at-the-bench)), and
+`--gc-clamp 0` turns it off.
 
 Working pairs with a hairpin melting between 47 and 55 °C were about one point
 less efficient than those below 47 °C (not statistically significant: p = 0.16
@@ -64,7 +67,7 @@ MIT or Apache-2.0, also inside commercial software. Primer3 is GPL-2.0-or-later
 ([its manual](https://primer3.ut.ee/primer3web_help.htm), which also gives the
 47 °C default).
 
-### 3. Speed and memory
+### 3. Speed
 
 primer3-py against PrimerDesign on one thread of the same 4-core shared machine.
 Measured on 1 January 2027 with the current defaults. Medians of 5 random templates per size: read them as orders of
@@ -72,12 +75,11 @@ magnitude.
 
 | | PrimerDesign | Primer3 |
 |---|---:|---:|
-| Design, 1 kb template | **10 ms** | 18 ms |
-| Design, 100 kb template | **409 ms** (198 ms on 4 threads) | 832 ms |
-| Design with qPCR probe, 100 kb | **738 ms** | 1542 ms |
-| Design with a 100 kb random mispriming library, 10 kb template | **58 ms** | 360 ms |
-| 100 pairs, 10 kb template | **125 ms** | 289 ms |
-| Peak memory, 100 kb design, one thread | **101 MB** | 147 MB |
+| Design, 1 kb template | **7 ms** | 11 ms |
+| Design, 100 kb template | **223 ms** (113 ms on 4 threads) | 375 ms |
+| Design with qPCR probe, 100 kb | **442 ms** | 1028 ms |
+| Design with a 100 kb random mispriming library, 10 kb template | **43 ms** | 268 ms |
+| 100 pairs, 10 kb template | **96 ms** | 207 ms |
 | Hairpin / self-dimer, 25 nt | **25 / 67 µs** | 44 / 318 µs |
 
 Design times use each tool's own structure filters. In the last row the work is
@@ -172,6 +174,8 @@ primerdesign design template.fa --num-return 5
 ```
 
 ```sh
+primerdesign design template.fa --qpcr                  # qPCR starting values, adapt the salts to your mix
+primerdesign design template.fa --gc-clamp 2 --max-poly-x 3 --opt-gc 50
 primerdesign design template.fa --probe                 # primers and qPCR probe
 primerdesign design template.fa --mispriming-library repeats.fa
 primerdesign design template.fa --reference genome.fa   # per-primer specificity
@@ -213,7 +217,9 @@ wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release
 
 A [Tauri](https://tauri.app) app with an English interface: paste a sequence and
 get the primer pairs with amplicon map, hairpin and dimer views and melting
-curves, with optional qPCR probes and a mispriming library. Results are exported
+curves, with optional qPCR probes and a mispriming library. One tick fills in
+starting values for qPCR (product 70 to 150 bp, Tm 58/60/62 °C, GC 40/50/60 %,
+3 mM Mg²⁺): **adapt Mg²⁺, salts and dNTP to your master mix.** Results are exported
 as CSV, TSV, FASTA or PDF. Everything runs on your computer.
 
 To download and open it, see the [quick start](#quick-start). The files are built
@@ -280,10 +286,10 @@ project is dual licensed as above, without additional terms.
 
 - **Not yet tested at the bench:** the published pairs above were designed by
   others.
-- **Agreement with Primer3:** on 300 random templates Primer3 accepts 1122 of the
-  1500 pairs chosen here and rejects the other 378 for a hairpin. About half of
+- **Agreement with Primer3:** on 300 random templates Primer3 accepts 1099 of the
+  1500 pairs chosen here and rejects the other 401 for a hairpin. About half of
   that comes from its stricter limit, the rest from the different hairpin model:
-  with our limit at 47 °C (`--max-hairpin-tm 47`) it accepted 1311.
+  with our limit at 47 °C (`--max-hairpin-tm 47`) it accepts 1298.
 - **Q5 and Phusion presets:** the hairpin limit follows the annealing
   temperature, 60 to 63 °C there. The data above do not support limits above
   55 °C; use `--max-hairpin-tm 55`.
@@ -293,10 +299,11 @@ project is dual licensed as above, without additional terms.
   (Primer3 about 19 °C), on Array Melt data.
 - **Primer dimers:** the default limit catches about a third of the dimers seen
   on gels ([Johnston et al. 2019](https://doi.org/10.1038/s41598-018-36612-9)).
+- **GC clamp:** on by default by convention. On the pairs above it goes with one
+  or two points more efficiency but does not predict failures.
 - **Speed:** on a 1 kb template Primer3 is faster when 20 or 50 pairs are asked
-  (42 against 74 ms, 98 against 102 ms). Requests that cannot be met on long
-  templates can take tens of seconds. The WebAssembly tests
-  have not been rerun since the hairpin change.
+  (32 against 54 ms, 81 against 86 ms). Requests that cannot be met on long
+  templates can take tens of seconds.
 - **Coverage:** only part of Primer3's options and tags; templates up to 1 Mb;
   mispriming libraries take oligos up to 63 nt; GenomeTester4 `.list` files
   cannot be read yet; probes are not checked against `--reference` or k-mer masks.

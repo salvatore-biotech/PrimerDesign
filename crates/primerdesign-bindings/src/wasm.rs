@@ -3,7 +3,7 @@
 use primerdesign_core::Chemistry;
 use wasm_bindgen::prelude::*;
 
-use crate::api::Session;
+use crate::api::{Limits, Session};
 
 fn text(error: impl std::fmt::Display) -> JsError {
     JsError::new(&error.to_string())
@@ -75,7 +75,9 @@ impl ThermoSession {
         Ok(found.map(|s| s.dg))
     }
 
-    /// `{pairs, warnings, selection_optimal}` as JSON.
+    /// `{pairs, warnings, selection_optimal}` as JSON. Omitted limits take the
+    /// defaults.
+    #[allow(clippy::too_many_arguments)] // optional JavaScript arguments
     pub fn design(
         &self,
         sequence: &str,
@@ -83,6 +85,9 @@ impl ThermoSession {
         product_max: usize,
         num_return: usize,
         probe: Option<bool>,
+        opt_gc: Option<f64>,
+        gc_clamp: Option<usize>,
+        max_poly_x: Option<usize>,
     ) -> Result<String, JsError> {
         let design = self
             .0
@@ -91,6 +96,11 @@ impl ThermoSession {
                 (product_min, product_max),
                 num_return,
                 probe.unwrap_or(false),
+                Limits {
+                    opt_gc,
+                    gc_clamp,
+                    max_poly_x,
+                },
                 None,
             )
             .map_err(text)?;

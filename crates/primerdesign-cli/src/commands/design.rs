@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
+use primerdesign_core::QPCR_MAX_TM_DIFFERENCE;
 use primerdesign_engine::{
     DesignResult, Designer, EngineSettings, HairpinLimit, OligoStats, Probe, Sites,
 };
@@ -11,8 +12,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
     Chemistry, DEFAULT_MAX_LIBRARY_SCORE, DesignArgs, DnaSequence, InputFormat, Mask, Masker,
-    MisprimingLibrary, OutputFormat, PrimerError, ReferenceScan, Result, SeqTarget, check, config,
-    library, masker, read_all, reference, write_error,
+    MisprimingLibrary, OutputFormat, PrimerError, ReferenceScan, Result, SeqTarget, check,
+    chemistry, config, library, masker, read_all, reference, settle_gc_optimum, write_error,
 };
 use crate::{boulder, exit, exit_code, fasta};
 
@@ -165,12 +166,13 @@ struct Outcome {
 
 fn explain(s: &OligoStats) -> String {
     format!(
-        "considered {}, excluded region {}, ambiguous {}, GC {}, poly-X {}, Tm {}, masked {}, \
+        "considered {}, excluded region {}, ambiguous {}, GC {}, GC clamp {}, poly-X {}, Tm {}, masked {}, \
          SNP {}, 3' stability {}, hairpin {}, homodimer {}, ok {}, not needed {}",
         s.considered,
         s.excluded_region,
         s.ambiguous,
         s.gc,
+        s.gc_clamp,
         s.poly_x,
         s.tm,
         s.masked,
@@ -209,14 +211,16 @@ fn jobs(args: &DesignArgs, data: &[u8]) -> Result<(Vec<Job>, InputFormat)> {
         other => other,
     };
     let config = config(args);
-    let chemistry = args.chemistry.chemistry();
+    let settled = settle_gc_optimum(args, config.clone());
+    let chemistry = chemistry(args);
     let plain = |target: SeqTarget| Job {
         id: target.id.clone(),
         request: Ok(boulder::Request {
             target,
-            config: config.clone(),
+            config: settled.clone(),
             chemistry: chemistry.clone(),
             num_return: None,
+            max_tm_difference: None,
             first_base: 0,
             unknown: Vec::new(),
         }),
@@ -266,6 +270,14 @@ fn one(
     let mut settings = EngineSettings::default();
     if let Some(n) = request.num_return.or(args.num_return) {
         settings.num_return = n;
+    }
+    // The record wins over the command line, which wins over --qpcr.
+    if let Some(difference) = request
+        .max_tm_difference
+        .or(args.max_tm_difference)
+        .or(args.qpcr.then_some(QPCR_MAX_TM_DIFFERENCE))
+    {
+        settings.max_tm_difference = difference;
     }
     if let Some(temp_c) = args.max_hairpin_tm {
         settings.hairpin_limit = HairpinLimit::Celsius(temp_c);
@@ -467,8 +479,8 @@ pub(super) fn run(args: &DesignArgs, cancel: &AtomicBool, out: &mut dyn Write) -
             })?;
     }
     // Command line settings are checked before any input is read.
-    config(args).validate()?;
-    args.chemistry.chemistry().validate()?;
+    settle_gc_optimum(args, config(args)).validate()?;
+    chemistry(args).validate()?;
     let shared = Shared {
         masker: match (&args.list11, &args.list16) {
             (Some(a), Some(b)) => Some(masker(a, b)?),

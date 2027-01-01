@@ -51,7 +51,10 @@ async function request() {
     conditions: conditions(),
     size: [number("size-min"), number("size-opt"), number("size-max")],
     tm: [number("tm-min"), number("tm-opt"), number("tm-max")],
-    gc: [number("gc-min"), number("gc-max")],
+    max_tm_difference: number("tm-diff"),
+    gc: [number("gc-min"), number("gc-opt"), number("gc-max")],
+    gc_clamp: number("gc-clamp"),
+    max_poly_x: number("max-poly-x"),
     product: [number("product-min"), number("product-max")],
     num_return: number("num-return"),
     targets: $("targets").value,
@@ -374,6 +377,34 @@ function markChanged() {
 function probeFields() {
   for (const input of $("probe-fields").querySelectorAll("input")) input.disabled = !$("probe-on").checked;
 }
+// Starting values for qPCR, as `--qpcr` has them.
+const QPCR = {
+  "product-min": "70", "product-max": "150",
+  "size-min": "18", "size-opt": "20", "size-max": "25",
+  "tm-min": "58", "tm-opt": "60", "tm-max": "62", "tm-diff": "2",
+  "gc-min": "40", "gc-opt": "50", "gc-max": "60",
+  "gc-clamp": "1", "max-poly-x": "4",
+  na: "0", k: "50", mg: "3", dntp: "0.8",
+};
+let beforeQpcr = {};
+// Ticking writes the preset; unticking undoes it, except in the fields edited
+// since.
+function qpcr() {
+  const on = $("qpcr-on").checked;
+  for (const [id, value] of Object.entries(QPCR)) {
+    if (on) {
+      beforeQpcr[id] = $(id).value;
+      $(id).value = value;
+    } else if ($(id).value === value) {
+      $(id).value = beforeQpcr[id];
+    }
+  }
+  $("qpcr-note").hidden = !on;
+  markChanged();
+}
+// A webview may restore the tick on reload, without what it stands for.
+$("qpcr-on").checked = false;
+$("qpcr-on").addEventListener("change", qpcr);
 $("probe-on").addEventListener("change", () => { probeFields(); markChanged(); });
 probeFields();
 function libraryButton() {

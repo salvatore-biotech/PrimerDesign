@@ -32,7 +32,10 @@ fn request(preset: &str) -> DesignRequest {
         },
         size: [18, 20, 25],
         tm: [57.0, 60.0, 63.0],
-        gc: [20.0, 80.0],
+        gc: [20.0, 50.0, 80.0],
+        gc_clamp: 1,
+        max_poly_x: 4,
+        max_tm_difference: 3.0,
         product: [100, 300],
         num_return: 3,
         targets: "250-300".into(),
@@ -51,6 +54,11 @@ fn positions_are_one_based_and_exports_are_clean() {
         assert_eq!(p.left, got.template[a - 1..b]);
         assert!(b < 250 && p.right_at[0] > 300);
         assert_eq!(p.product, p.right_at[1] - p.left_at[0] + 1);
+        for primer in [&p.left, &p.right] {
+            assert!(primer.ends_with(['G', 'C']), "{primer}");
+            let mut runs = primer.as_bytes().windows(5);
+            assert!(!runs.any(|w| w.iter().all(|&b| b == w[0])), "{primer}");
+        }
     }
     let csv = export("csv", &got.id, &got.pairs).unwrap();
     assert!(
@@ -141,5 +149,21 @@ fn probes_and_the_mispriming_library_reach_the_engine() {
         fasta: "ACGT".into(),
         max_score: None,
     });
+    assert!(design(&request, &AtomicBool::new(false)).is_err());
+}
+
+#[test]
+fn the_tm_difference_limit_is_enforced() {
+    let mut request = request("taq");
+    request.targets = String::new();
+    for limit in [3.0, 0.2] {
+        request.max_tm_difference = limit;
+        let got = design(&request, &AtomicBool::new(false)).unwrap();
+        assert!(!got.pairs.is_empty(), "{limit}");
+        for p in &got.pairs {
+            assert!((p.tm[0] - p.tm[1]).abs() <= limit + 1e-4, "{:?}", p.tm);
+        }
+    }
+    request.max_tm_difference = -1.0;
     assert!(design(&request, &AtomicBool::new(false)).is_err());
 }

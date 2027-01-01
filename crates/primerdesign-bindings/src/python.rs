@@ -8,7 +8,7 @@ use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::api::Session;
+use crate::api::{Limits, Session};
 
 fn to_py(error: PrimerError) -> PyErr {
     let text = error.to_string();
@@ -129,7 +129,9 @@ impl PySession {
 
     /// A dict with `pairs` (a list of dicts), `warnings` and
     /// `selection_optimal`. Ctrl-C stops the run.
-    #[pyo3(signature = (sequence, *, product_size=(100, 300), num_return=5, probe=false))]
+    #[pyo3(signature = (sequence, *, product_size=(100, 300), num_return=5, probe=false,
+                        opt_gc=None, gc_clamp=None, max_poly_x=None))]
+    #[allow(clippy::too_many_arguments)] // Python keyword arguments
     fn design<'py>(
         &self,
         py: Python<'py>,
@@ -137,16 +139,29 @@ impl PySession {
         product_size: (usize, usize),
         num_return: usize,
         probe: bool,
+        opt_gc: Option<f64>,
+        gc_clamp: Option<usize>,
+        max_poly_x: Option<usize>,
     ) -> PyResult<Bound<'py, PyDict>> {
+        let limits = Limits {
+            opt_gc,
+            gc_clamp,
+            max_poly_x,
+        };
         let cancel = AtomicBool::new(false);
         let waiting = std::thread::current();
         let mut interrupt = None;
         // The work runs beside this thread, which alone can see signals.
         let outcome = std::thread::scope(|scope| {
             let worker = scope.spawn(|| {
-                let out = self
-                    .0
-                    .design(sequence, product_size, num_return, probe, Some(&cancel));
+                let out = self.0.design(
+                    sequence,
+                    product_size,
+                    num_return,
+                    probe,
+                    limits,
+                    Some(&cancel),
+                );
                 waiting.unpark();
                 out
             });

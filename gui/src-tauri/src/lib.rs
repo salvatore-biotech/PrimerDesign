@@ -46,8 +46,14 @@ pub struct DesignRequest {
     pub size: [usize; 3],
     /// Tm in °C: minimum, optimum, maximum.
     pub tm: [f64; 3],
-    /// GC %: minimum and maximum.
-    pub gc: [f64; 2],
+    /// GC %: minimum, optimum, maximum.
+    pub gc: [f64; 3],
+    /// G/C bases required at the 3' end, 0 to disable.
+    pub gc_clamp: usize,
+    /// Longest run of one base.
+    pub max_poly_x: usize,
+    /// Largest Tm difference within a pair in °C.
+    pub max_tm_difference: f64,
     /// Amplicon length: minimum and maximum.
     pub product: [usize; 2],
     /// Pairs wanted.
@@ -229,8 +235,17 @@ fn warning(w: &Warning) -> String {
 
 fn explain(s: &OligoStats) -> String {
     format!(
-        "considered {}, GC {}, poly-X {}, Tm {}, hairpin {}, self-dimer {}, ambiguous {}, valid {}, not needed {}",
-        s.considered, s.gc, s.poly_x, s.tm, s.hairpin, s.homodimer, s.ambiguous, s.ok, s.unchecked
+        "considered {}, GC {}, GC clamp {}, poly-X {}, Tm {}, hairpin {}, self-dimer {}, ambiguous {}, valid {}, not needed {}",
+        s.considered,
+        s.gc,
+        s.gc_clamp,
+        s.poly_x,
+        s.tm,
+        s.hairpin,
+        s.homodimer,
+        s.ambiguous,
+        s.ok,
+        s.unchecked
     )
 }
 
@@ -290,7 +305,10 @@ pub fn design(request: &DesignRequest, cancel: &AtomicBool) -> Result<DesignResp
             max: request.tm[2],
         },
         min_gc_percent: request.gc[0],
-        max_gc_percent: request.gc[1],
+        opt_gc_percent: request.gc[1],
+        max_gc_percent: request.gc[2],
+        gc_clamp: request.gc_clamp,
+        max_poly_x: request.max_poly_x,
         product_size_ranges: std::iter::once(request.product[0]..=request.product[1]).collect(),
         polymerase: polymerase(&request.conditions.preset)?,
         probe: request.probe.as_ref().map(|p| {
@@ -310,6 +328,7 @@ pub fn design(request: &DesignRequest, cancel: &AtomicBool) -> Result<DesignResp
     let library = request.library.as_ref().map(read_library).transpose()?;
     let settings = EngineSettings {
         num_return: request.num_return,
+        max_tm_difference: request.max_tm_difference,
         ..EngineSettings::default()
     };
     let target = SeqTarget {

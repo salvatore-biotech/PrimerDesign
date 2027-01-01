@@ -311,9 +311,11 @@ fn boulder_tags_reach_their_fields() {
         SEQUENCE_EXCLUDED_REGION=3,4\nSEQUENCE_INTRON_LIST=5,6\nSEQUENCE_INCLUDED_REGION=7,8\n\
         PRIMER_MIN_SIZE=11\nPRIMER_OPT_SIZE=12\nPRIMER_MAX_SIZE=13\nPRIMER_MIN_TM=21\n\
         PRIMER_OPT_TM=22\nPRIMER_MAX_TM=23\nPRIMER_MIN_GC=31\nPRIMER_MAX_GC=32\n\
-        PRIMER_MAX_POLY_X=4\nPRIMER_PRODUCT_SIZE_RANGE=40-50 60-70\nPRIMER_NUM_RETURN=9\n\
+        PRIMER_MAX_POLY_X=3\n\
+        PRIMER_OPT_GC_PERCENT=31.5\nPRIMER_GC_CLAMP=2\nPRIMER_PRODUCT_SIZE_RANGE=40-50 60-70\nPRIMER_NUM_RETURN=9\n\
         PRIMER_SALT_MONOVALENT=41\nPRIMER_SALT_DIVALENT=2\nPRIMER_DNTP_CONC=0.3\n\
-        PRIMER_DNA_CONC=55\nPRIMER_DMSO_CONC=3\nPRIMER_DMSO_FACTOR=0.5\nPRIMER_NOPE=1\n=\n";
+        PRIMER_DNA_CONC=55\nPRIMER_DMSO_CONC=3\nPRIMER_DMSO_FACTOR=0.5\nPRIMER_PAIR_MAX_DIFF_TM=1.5\n\
+        PRIMER_NOPE=1\n=\n";
     let records = boulder::parse(text.as_bytes()).unwrap();
     let base = Chemistry {
         na_mm: 7.0,
@@ -334,14 +336,16 @@ fn boulder_tags_reach_their_fields() {
     );
     assert_eq!((c.tm_c.min, c.tm_c.opt, c.tm_c.max), (21.0, 22.0, 23.0));
     assert_eq!(
-        (c.min_gc_percent, c.max_gc_percent, c.max_poly_x),
-        (31.0, 32.0, 4)
+        (c.min_gc_percent, c.opt_gc_percent, c.max_gc_percent),
+        (31.0, 31.5, 32.0)
     );
+    assert_eq!((c.gc_clamp, c.max_poly_x), (2, 3));
     assert_eq!(c.product_size_ranges, [40..=50, 60..=70]);
     let m = &got.chemistry;
     assert_eq!((m.na_mm, m.k_mm, m.mg_mm, m.dntp_mm), (0.0, 41.0, 2.0, 0.3));
     assert_eq!((m.dna_nm, m.dmso_pct, m.dmso_factor), (55.0, 3.0, 0.5));
     assert_eq!(got.num_return, Some(9));
+    assert_eq!(got.max_tm_difference, Some(1.5));
     assert_eq!(got.unknown, ["PRIMER_NOPE"]);
 }
 
@@ -395,6 +399,9 @@ fn options_reach_their_fields() {
         ["--polymerase", "phusion"],
         ["--product-size", "300-400"],
         ["--num-return", "2"],
+        ["--opt-gc", "70"],
+        ["--gc-clamp", "0"],
+        ["--max-poly-x", "2"],
     ] {
         assert_ne!(stdout(&design(&extra)), plain, "{extra:?}");
     }
@@ -473,4 +480,113 @@ fn hairpin_limit_is_an_option() {
     // 0 °C rejects every primer that folds at all.
     assert!(matches!(code(&strict), 0 | 1));
     assert_ne!(stdout(&strict), stdout(&run(&["design"], &template)));
+}
+
+// An optimum nobody gave follows the GC bounds; a given one must lie inside.
+#[test]
+fn the_unset_gc_optimum_follows_the_bounds() {
+    use primerdesign_cli::boulder;
+    use primerdesign_core::{Chemistry, DesignConfig};
+    let template = format!(">t\n{}\n", dna(500, 12));
+    for bound in [["--min-gc", "55"], ["--max-gc", "45"]] {
+        let moved = run(&["design", bound[0], bound[1]], &template);
+        assert_eq!(code(&moved), 0, "{bound:?}");
+    }
+    let outside = run(&["design", "--min-gc", "55", "--opt-gc", "50"], &template);
+    assert_eq!(code(&outside), 3);
+    assert_eq!(
+        code(&run(
+            &["design", "--min-gc", "60", "--max-gc", "40"],
+            &template
+        )),
+        3
+    );
+
+    // A record that sets only bounds, over an optimum from the command line.
+    let text = "SEQUENCE_TEMPLATE=ACGT\nPRIMER_MAX_GC=40\n=\n\
+        SEQUENCE_TEMPLATE=ACGT\nPRIMER_MIN_GC=65\n=\n\
+        SEQUENCE_TEMPLATE=ACGT\nPRIMER_MAX_GC=40\nPRIMER_OPT_GC_PERCENT=60\n=\n";
+    let records = boulder::parse(text.as_bytes()).unwrap();
+    let base = DesignConfig {
+        opt_gc_percent: 60.0,
+        ..DesignConfig::default()
+    };
+    let config = |i: usize| {
+        records[i]
+            .request(&base, &Chemistry::default())
+            .unwrap()
+            .config
+    };
+    assert_eq!(config(0).opt_gc_percent, 40.0);
+    assert_eq!(config(1).opt_gc_percent, 65.0);
+    assert!(config(2).validate().is_err());
+}
+
+#[test]
+fn qpcr_sets_defaults_that_explicit_options_override() {
+    let template = format!(">t\n{}\n", dna(2000, 12));
+    let design = |extra: &[&str]| {
+        let mut args = vec!["design", "--output", "tsv"];
+        args.extend(extra);
+        let out = run(&args, &template);
+        assert_eq!(code(&out), 0, "{extra:?}");
+        stdout(&out)
+    };
+    let spelled = [
+        "--product-size",
+        "70-150",
+        "--min-tm",
+        "58",
+        "--max-tm",
+        "62",
+        "--min-gc",
+        "40",
+        "--max-gc",
+        "60",
+        "--mg",
+        "3",
+        "--max-tm-difference",
+        "2",
+    ];
+    let preset = design(&["--qpcr"]);
+    assert_eq!(preset, design(&spelled));
+    assert_ne!(preset, design(&[]));
+    let mut other = spelled;
+    (other[1], other[11], other[13]) = ("100-300", "1.5", "0.5");
+    let overridden = design(&[
+        "--qpcr",
+        "--product-size",
+        "100-300",
+        "--mg",
+        "1.5",
+        "--max-tm-difference",
+        "0.5",
+    ]);
+    assert_eq!(overridden, design(&other));
+    assert_ne!(overridden, preset);
+
+    // Boulder tags win over the preset too.
+    let record = |tags: &str| format!("SEQUENCE_TEMPLATE={}\n{tags}=\n", dna(2000, 12));
+    let boulder = |args: &[&str], tags: &str| stdout(&run(args, &record(tags)));
+    let tags = "PRIMER_PRODUCT_SIZE_RANGE=100-300\nPRIMER_SALT_DIVALENT=1.5\n\
+        PRIMER_PAIR_MAX_DIFF_TM=0.5\n";
+    let flags = [
+        "design",
+        "--qpcr",
+        "--product-size",
+        "100-300",
+        "--mg",
+        "1.5",
+        "--max-tm-difference",
+        "0.5",
+    ];
+    assert_eq!(boulder(&["design", "--qpcr"], tags), boulder(&flags, ""));
+
+    // An optimum moved by --min-gc does not survive a record that widens the
+    // bounds again.
+    let wide = "PRIMER_MIN_GC=20\n";
+    assert_eq!(
+        boulder(&["design", "--min-gc", "55"], wide),
+        boulder(&["design"], wide)
+    );
 }

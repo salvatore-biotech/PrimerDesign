@@ -102,3 +102,27 @@ proptest! {
         prop_assert_eq!(seq.reverse_complement().reverse_complement(), seq);
     }
 }
+
+#[test]
+fn gc_optimum_and_clamp_are_validated() {
+    let check = |change: fn(&mut DesignConfig)| {
+        let mut config = DesignConfig::default();
+        change(&mut config);
+        match config.validate() {
+            Ok(()) => None,
+            Err(PrimerError::InvalidParameter { name, .. }) => Some(name),
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(check(|_| {}), None);
+    assert_eq!(check(|c| c.opt_gc_percent = 20.0), None);
+    assert_eq!(check(|c| c.opt_gc_percent = 19.0), Some("gc_percent"));
+    assert_eq!(check(|c| c.opt_gc_percent = 81.0), Some("gc_percent"));
+    assert_eq!(check(|c| c.opt_gc_percent = f64::NAN), Some("gc_percent"));
+    assert_eq!(check(|c| c.gc_clamp = 0), None);
+    assert_eq!(check(|c| c.gc_clamp = c.primer_len.min), None);
+    assert_eq!(
+        check(|c| c.gc_clamp = c.primer_len.min + 1),
+        Some("gc_clamp")
+    );
+}

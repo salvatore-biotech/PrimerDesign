@@ -36,6 +36,8 @@ pub struct Request {
     pub chemistry: Chemistry,
     /// `PRIMER_NUM_RETURN`, if given.
     pub num_return: Option<usize>,
+    /// `PRIMER_PAIR_MAX_DIFF_TM`, if given.
+    pub max_tm_difference: Option<f64>,
     /// Coordinate of the first base in input and output.
     pub first_base: usize,
     /// Tags that were not understood.
@@ -188,6 +190,7 @@ impl Record {
         let mut chemistry = chemistry.clone();
         let mut target = SeqTarget::default();
         let mut num_return = None;
+        let mut max_tm_difference = None;
         let mut unknown = Vec::new();
         let first_base = match self.get("PRIMER_FIRST_BASE_INDEX") {
             Some(v) => number("PRIMER_FIRST_BASE_INDEX", v)?,
@@ -227,11 +230,14 @@ impl Record {
                 "PRIMER_MAX_TM" => tm_bounds.max = finite(tag, value)?,
                 "PRIMER_MIN_GC" => config.min_gc_percent = finite(tag, value)?,
                 "PRIMER_MAX_GC" => config.max_gc_percent = finite(tag, value)?,
+                "PRIMER_OPT_GC_PERCENT" => config.opt_gc_percent = finite(tag, value)?,
+                "PRIMER_GC_CLAMP" => config.gc_clamp = number(tag, value)?,
                 "PRIMER_MAX_POLY_X" => config.max_poly_x = number(tag, value)?,
                 "PRIMER_PRODUCT_SIZE_RANGE" => {
                     config.product_size_ranges = product_ranges(value, max)?;
                 }
                 "PRIMER_NUM_RETURN" => num_return = Some(number(tag, value)?),
+                "PRIMER_PAIR_MAX_DIFF_TM" => max_tm_difference = Some(finite(tag, value)?),
                 "PRIMER_PICK_INTERNAL_OLIGO" => match number(tag, value)? {
                     0 => config.probe = None,
                     1 => {
@@ -251,6 +257,16 @@ impl Record {
                 _ => unknown.push(tag.to_owned()),
             }
         }
+        // An optimum the record does not give follows its bounds.
+        if self
+            .get("PRIMER_OPT_GC_PERCENT")
+            .is_none_or(|v| v.trim_ascii().is_empty())
+        {
+            config.opt_gc_percent = config
+                .opt_gc_percent
+                .max(config.min_gc_percent)
+                .min(config.max_gc_percent);
+        }
         if target.sequence.is_empty() {
             return Err(invalid("SEQUENCE_TEMPLATE is missing"));
         }
@@ -259,6 +275,7 @@ impl Record {
             config,
             chemistry,
             num_return,
+            max_tm_difference,
             first_base,
             unknown,
         })

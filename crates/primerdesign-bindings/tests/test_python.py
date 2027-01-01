@@ -90,6 +90,16 @@ class Gate(unittest.TestCase):
         self.assertEqual(other.calc_hairpin(oligo), primerdesign.ThermoSession().calc_hairpin(oligo))
         self.assertNotEqual(other.calc_hairpin(oligo, reaction_temp=60.0), other.calc_hairpin(oligo))
 
+    def test_design_takes_the_primer_limits(self):
+        session = primerdesign.ThermoSession()
+        pairs = session.design(template(600, 5), gc_clamp=2, max_poly_x=3)["pairs"]
+        self.assertTrue(pairs)
+        for pair in pairs:
+            for primer in (pair["left"], pair["right"]):
+                self.assertTrue(set(primer[-2:]) <= set("GC"), primer)
+        with self.assertRaises(ValueError):
+            session.design(template(600, 5), opt_gc=90.0)
+
     def test_other_calls_and_errors(self):
         session = primerdesign.ThermoSession()
         self.assertLess(session.calc_hairpin("GGGCGCTTTTGCGCCC"), -1.0)

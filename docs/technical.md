@@ -101,6 +101,20 @@ I tetraloop speciali chiusi da A·T hanno +1,0 kcal/mol: non è nell'articolo, �
 calibrato sulle Tm misurate (Ke et al. 2025).
 Allo stesso modo, un loop di 4 che inizia e finisce con G·C o C·G ha −1,0 kcal/mol.
 
+## Vincoli dei primer e preset qPCR
+
+- **GC clamp** (`gc_clamp`, `--gc-clamp`, `PRIMER_GC_CLAMP`): basi G/C consecutive
+  richieste al 3', 1 di default, 0 lo toglie. Non vale per le sonde.
+- **Max poly-X** (`--max-poly-x`): 4 di default (era 5 nella 0.1.0).
+- **GC ottimale** (`opt_gc_percent`, `--opt-gc`, `PRIMER_OPT_GC_PERCENT`): 50 % di
+  default; ogni punto di distanza aggiunge 0,05 alla penalità (`gc_weight`). Se
+  non è indicato e i limiti lo escludono, si sposta sul limite più vicino (riga
+  di comando e Boulder).
+- **Preset qPCR** (`--qpcr`, spunta nell'app): prodotto 70–150, lunghezza
+  18/20/25, Tm 58/60/62 °C, differenza di Tm 2 °C, GC 40/50/60 %, clamp 1, poly-X
+  4, K⁺ 50 mM, Mg²⁺ 3 mM, dNTP 0,8 mM. Sono valori di partenza: **Mg²⁺, sali e
+  dNTP vanno adattati al master mix**. Le altre opzioni hanno la precedenza.
+
 ## Masker (`primerdesign-masker`)
 
 - **Modello:** `P = logistic(-4,336 + 0,1772·ln f11 + 0,239·ln f16)` (Kõressaar
@@ -280,9 +294,9 @@ stampi casuali (30–70 % GC, 500–5000 bp). Su 1500 coppie:
 - posizione, filamento, lunghezza del prodotto, lunghezza, GC, omopolimeri, Tm
   e differenza di Tm: nessuna violazione; la Tm differisce al massimo di 0,08 °C;
 - self-dimeri e dimeri crociati sotto il limite di Primer3 (47 °C);
-- Primer3 accetta 1122 coppie e rifiuta le altre, **tutte per le forcine**: il suo
+- Primer3 accetta 1099 coppie e rifiuta le altre, **tutte per le forcine**: il suo
   limite è 47 °C, il nostro la temperatura di annealing (vedi «Forcine»), e i due
-  modelli non danno la stessa Tm. Con il vecchio limite a 47 °C ne accettava 1311.
+  modelli non danno la stessa Tm. Con il limite a 47 °C ne accetta 1298.
   Sulle coppie pubblicate e funzionanti il limite di Primer3 ne scarta il 40,5 %
   (riso) e il 23,2 % (Medicago): vedi [benchmarks.md](benchmarks.md).
 

@@ -103,6 +103,10 @@ impl ProbeConfig {
     }
 }
 
+/// Largest Tm difference within a qPCR pair in °C, the companion of
+/// [`DesignConfig::qpcr`].
+pub const QPCR_MAX_TM_DIFFERENCE: f64 = 2.0;
+
 /// Constraints of a design run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesignConfig {
@@ -114,6 +118,10 @@ pub struct DesignConfig {
     pub min_gc_percent: f64,
     /// Highest accepted GC %.
     pub max_gc_percent: f64,
+    /// Preferred GC %.
+    pub opt_gc_percent: f64,
+    /// G or C bases required at the 3' end; 0 disables the check.
+    pub gc_clamp: usize,
     /// Longest accepted homopolymer run.
     pub max_poly_x: usize,
     /// Accepted amplicon sizes, in priority order.
@@ -144,7 +152,9 @@ impl Default for DesignConfig {
             },
             min_gc_percent: 20.0,
             max_gc_percent: 80.0,
-            max_poly_x: 5,
+            opt_gc_percent: 50.0,
+            gc_clamp: 1,
+            max_poly_x: 4,
             product_size_ranges: vec![100..=300],
             max_intervals: 10_000,
             polymerase: PolymeraseProfile::default(),
@@ -155,6 +165,25 @@ impl Default for DesignConfig {
 }
 
 impl DesignConfig {
+    /// Starting values for qPCR with a generic master mix: short amplicons,
+    /// narrow Tm and GC. Use them with [`Chemistry::qpcr`], and adapt its
+    /// salts to the master mix.
+    #[must_use]
+    #[allow(clippy::single_range_in_vec_init)] // a list that holds one range
+    pub fn qpcr() -> Self {
+        Self {
+            tm_c: Bounds {
+                min: 58.0,
+                opt: 60.0,
+                max: 62.0,
+            },
+            min_gc_percent: 40.0,
+            max_gc_percent: 60.0,
+            product_size_ranges: vec![70..=150],
+            ..Self::default()
+        }
+    }
+
     /// Checks internal consistency.
     pub fn validate(&self) -> Result<()> {
         let invalid = |name, reason: &str| PrimerError::InvalidParameter {
@@ -175,6 +204,13 @@ impl DesignConfig {
         let (lo, hi) = (self.min_gc_percent, self.max_gc_percent);
         if !(lo.is_finite() && hi.is_finite() && 0.0 <= lo && lo <= hi && hi <= 100.0) {
             return Err(invalid("gc_percent", "need 0 <= min <= max <= 100"));
+        }
+        let opt = self.opt_gc_percent;
+        if !(opt.is_finite() && lo <= opt && opt <= hi) {
+            return Err(invalid("gc_percent", "need min <= opt <= max"));
+        }
+        if self.gc_clamp > len.min {
+            return Err(invalid("gc_clamp", "must not exceed the shortest primer"));
         }
         if self.max_poly_x == 0 {
             return Err(invalid("max_poly_x", "must be >= 1"));

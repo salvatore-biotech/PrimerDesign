@@ -99,6 +99,19 @@ impl Default for Chemistry {
 }
 
 impl Chemistry {
+    /// Starting values for qPCR, those of a generic master mix: 3 mM Mg2+.
+    /// Adapt salts and dNTP to the master mix actually used.
+    #[must_use]
+    pub fn qpcr() -> Self {
+        Self {
+            na_mm: 0.0,
+            k_mm: 50.0,
+            mg_mm: 3.0,
+            dntp_mm: 0.8,
+            ..Self::default()
+        }
+    }
+
     /// Checks every field; must succeed before any thermodynamic computation.
     pub fn validate(&self) -> Result<()> {
         let fields = [

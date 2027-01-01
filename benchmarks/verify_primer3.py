@@ -27,7 +27,8 @@ TM = {"mv_conc": 50.0, "dv_conc": 1.5, "dntp_conc": 0.8, "dna_conc": 250.0,
 LIMITS = {
     "PRIMER_MIN_SIZE": 18, "PRIMER_OPT_SIZE": 20, "PRIMER_MAX_SIZE": 25,
     "PRIMER_MIN_TM": 57.0, "PRIMER_OPT_TM": 60.0, "PRIMER_MAX_TM": 63.0,
-    "PRIMER_MIN_GC": 20.0, "PRIMER_MAX_GC": 80.0, "PRIMER_MAX_POLY_X": 5,
+    "PRIMER_MIN_GC": 20.0, "PRIMER_MAX_GC": 80.0, "PRIMER_MAX_POLY_X": 4,
+    "PRIMER_GC_CLAMP": 1, "PRIMER_OPT_GC_PERCENT": 50.0,
     "PRIMER_PAIR_MAX_DIFF_TM": 3.0, "PRIMER_MAX_NS_ACCEPTED": 0,
     "PRIMER_PRODUCT_SIZE_RANGE": [[100, 300]],
     "PRIMER_SALT_MONOVALENT": 50.0, "PRIMER_SALT_DIVALENT": 1.5,
@@ -88,8 +89,10 @@ def main():
                     violations["length"] += 1
                 if not 20 <= 100 * sum(c in "GC" for c in primer) / len(primer) <= 80:
                     violations["GC content"] += 1
-                if longest_run(primer) > 5:
+                if longest_run(primer) > 4:
                     violations["homopolymer"] += 1
+                if primer[-1] not in "GC":
+                    violations["GC clamp"] += 1
             if abs(tms[0] - tms[1]) > 3.0 + TM_SLACK:
                 violations["Tm difference"] += 1
             for name, result in (

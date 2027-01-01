@@ -288,12 +288,19 @@ fn reference(path: &Path) -> Result<ReferenceScan> {
     Ok(scan)
 }
 
+/// The command line settings. A GC optimum that was not given is left at its
+/// default, possibly outside the bounds: see [`settle_gc_optimum`].
 fn config(args: &DesignArgs) -> DesignConfig {
-    let mut config = DesignConfig::default();
+    let mut config = if args.qpcr {
+        DesignConfig::qpcr()
+    } else {
+        DesignConfig::default()
+    };
     let set = |slot: &mut usize, value: Option<usize>| *slot = value.unwrap_or(*slot);
     set(&mut config.primer_len.min, args.min_size);
     set(&mut config.primer_len.opt, args.opt_size);
     set(&mut config.primer_len.max, args.max_size);
+    set(&mut config.gc_clamp, args.gc_clamp);
     set(&mut config.max_poly_x, args.max_poly_x);
     let set = |slot: &mut f64, value: Option<f64>| *slot = value.unwrap_or(*slot);
     set(&mut config.tm_c.min, args.min_tm);
@@ -301,6 +308,7 @@ fn config(args: &DesignArgs) -> DesignConfig {
     set(&mut config.tm_c.max, args.max_tm);
     set(&mut config.min_gc_percent, args.min_gc);
     set(&mut config.max_gc_percent, args.max_gc);
+    config.opt_gc_percent = args.opt_gc.unwrap_or(config.opt_gc_percent);
     if !args.product_size.is_empty() {
         config.product_size_ranges = args.product_size.iter().map(|&(a, b)| a..=b).collect();
     }
@@ -318,6 +326,29 @@ fn config(args: &DesignArgs) -> DesignConfig {
         config.probe = Some(probe);
     }
     config
+}
+
+/// `config` as used without a Boulder record: a GC optimum that was not given
+/// moves to the nearest bound.
+fn settle_gc_optimum(args: &DesignArgs, mut config: DesignConfig) -> DesignConfig {
+    if args.opt_gc.is_none() {
+        // Not f64::clamp: it panics when the bounds are crossed, which
+        // `validate` reports instead.
+        config.opt_gc_percent = config
+            .opt_gc_percent
+            .max(config.min_gc_percent)
+            .min(config.max_gc_percent);
+    }
+    config
+}
+
+fn chemistry(args: &DesignArgs) -> Chemistry {
+    let base = if args.qpcr {
+        Chemistry::qpcr()
+    } else {
+        Chemistry::default()
+    };
+    args.chemistry.chemistry_over(base)
 }
 
 /// Longest library sequence, and largest library.

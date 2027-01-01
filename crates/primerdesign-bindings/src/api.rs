@@ -32,6 +32,17 @@ pub struct Session {
     chemistry: Chemistry,
 }
 
+/// Primer constraints a caller may change; `None` keeps the default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Limits {
+    /// Preferred GC %.
+    pub opt_gc: Option<f64>,
+    /// G/C bases required at the 3' end, 0 to disable.
+    pub gc_clamp: Option<usize>,
+    /// Longest run of one base.
+    pub max_poly_x: Option<usize>,
+}
+
 /// Outcome of a design run.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Design {
@@ -86,12 +97,17 @@ impl Session {
         product_size: (usize, usize),
         num_return: usize,
         probe: bool,
+        limits: Limits,
         cancel: Option<&AtomicBool>,
     ) -> Result<Design> {
+        let base = DesignConfig::default();
         let config = DesignConfig {
+            opt_gc_percent: limits.opt_gc.unwrap_or(base.opt_gc_percent),
+            gc_clamp: limits.gc_clamp.unwrap_or(base.gc_clamp),
+            max_poly_x: limits.max_poly_x.unwrap_or(base.max_poly_x),
             probe: probe.then(ProbeConfig::default),
             product_size_ranges: std::iter::once(product_size.0..=product_size.1).collect(),
-            ..DesignConfig::default()
+            ..base
         };
         let settings = EngineSettings {
             num_return,

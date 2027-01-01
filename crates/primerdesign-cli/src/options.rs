@@ -100,7 +100,11 @@ impl ChemistryArgs {
     }
 
     pub(crate) fn chemistry(&self) -> Chemistry {
-        let base = Chemistry::default();
+        self.chemistry_over(Chemistry::default())
+    }
+
+    /// The options given, over `base`.
+    pub(crate) fn chemistry_over(&self, base: Chemistry) -> Chemistry {
         Chemistry {
             na_mm: self.na.unwrap_or(base.na_mm),
             k_mm: self.k.unwrap_or(base.k_mm),
@@ -165,6 +169,11 @@ pub(crate) struct DesignArgs {
     pub chemistry: ChemistryArgs,
     #[arg(long, value_enum, default_value = "taq")]
     pub polymerase: Polymerase,
+    /// Starting values for qPCR: product 70-150, Tm 58/60/62, GC 40/50/60,
+    /// Tm difference 2, Mg2+ 3 mM. Other options win; adapt salts and dNTP to
+    /// your master mix.
+    #[arg(long)]
+    pub qpcr: bool,
     #[arg(long)]
     pub min_size: Option<usize>,
     #[arg(long)]
@@ -181,8 +190,18 @@ pub(crate) struct DesignArgs {
     pub min_gc: Option<f64>,
     #[arg(long, value_parser = finite)]
     pub max_gc: Option<f64>,
+    /// Preferred GC %; default 50, or the nearest of --min-gc and --max-gc.
+    #[arg(long, value_parser = finite)]
+    pub opt_gc: Option<f64>,
+    /// G/C bases required at the 3' end, 0 to disable; default 1.
+    #[arg(long)]
+    pub gc_clamp: Option<usize>,
+    /// Longest run of one base; default 4.
     #[arg(long)]
     pub max_poly_x: Option<usize>,
+    /// Largest Tm difference within a pair in °C; default 3.
+    #[arg(long, value_parser = finite)]
+    pub max_tm_difference: Option<f64>,
     /// Reject hairpins still formed at this temperature in °C; default: the
     /// annealing temperature (Primer3 uses 47).
     #[arg(long, value_parser = finite, allow_negative_numbers = true)]

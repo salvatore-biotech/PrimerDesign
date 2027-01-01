@@ -39,6 +39,8 @@ pub struct EngineSettings {
     pub max_tm_difference: f64,
     /// Penalty per nt of distance from the optimal length.
     pub length_weight: f64,
+    /// Penalty per percentage point of distance from the optimal GC %.
+    pub gc_weight: f64,
     /// Penalty per °C of Tm difference within a pair.
     pub tm_difference_weight: f64,
     /// Penalty per position of a product size range in the list: 0 makes all
@@ -123,6 +125,7 @@ impl Default for EngineSettings {
             snp_three_prime_bases: 5,
             max_tm_difference: 3.0,
             length_weight: 0.5,
+            gc_weight: 0.05,
             tm_difference_weight: 0.5,
             range_priority_penalty: 0.0,
             num_return: 5,
@@ -159,6 +162,7 @@ impl EngineSettings {
         let weights = [
             self.max_tm_difference,
             self.length_weight,
+            self.gc_weight,
             self.tm_difference_weight,
             self.range_priority_penalty,
         ];
