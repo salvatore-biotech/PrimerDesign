@@ -6,7 +6,7 @@ try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host
 $p = Start-Process $App -PassThru
 Start-Sleep 15
 Set-Clipboard (Get-Content -Raw "$PSScriptRoot/template.fa")
-Write-Host "focused: $((New-Object -ComObject WScript.Shell).AppActivate($p.Id))"
+if (-not (New-Object -ComObject WScript.Shell).AppActivate($p.Id)) { Write-Host '::warning::window not focused' }
 Start-Sleep 2
 foreach ($keys in '{TAB}', '^v', '{TAB}', '{ENTER}') {
   [System.Windows.Forms.SendKeys]::SendWait($keys)

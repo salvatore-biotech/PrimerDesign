@@ -132,7 +132,8 @@ margin is small. Both tools still have errors of several degrees.
 
 ## Quick start
 
-You need [Rust](https://rustup.rs) 1.85 or later. From a copy of this repository:
+Want an app with windows and buttons? Download the [desktop app](#desktop-app):
+there is nothing to install. For the command line you need [Rust](https://rustup.rs) 1.85 or later. From a copy of this repository:
 
 ```sh
 cargo install --path crates/primerdesign-cli
@@ -179,11 +180,30 @@ wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release
 
 ### Desktop app
 
-A [Tauri](https://tauri.app) app with amplicon map, hairpin and dimer views and
-melting curves, with optional qPCR probes and a mispriming library. The
-interface is in Italian. Tested on Linux only so far.
+A [Tauri](https://tauri.app) app with an English interface: paste a sequence and
+get the primer pairs with amplicon map, hairpin and dimer views and melting
+curves, with optional qPCR probes and a mispriming library. Results are exported
+as CSV, TSV, FASTA or PDF. Everything runs on your computer.
+
+Download one file and open it. Nothing to install, not even Rust:
+
+| System | File | First start |
+|---|---|---|
+| Windows 10 and 11 | [PrimerDesign-windows-x64.exe](https://github.com/salvatore-biotech/PrimerDesign/releases/latest/download/PrimerDesign-windows-x64.exe) | If "Windows protected your PC" appears: *More info*, then *Run anyway* |
+| macOS, Apple Silicon and Intel | [PrimerDesign-macos-universal.zip](https://github.com/salvatore-biotech/PrimerDesign/releases/latest/download/PrimerDesign-macos-universal.zip) | Unzip and open the app once. macOS blocks it: go to *System Settings > Privacy & Security* and choose *Open Anyway* |
+| Linux, x86-64 | [PrimerDesign-linux-x86_64.AppImage](https://github.com/salvatore-biotech/PrimerDesign/releases/latest/download/PrimerDesign-linux-x86_64.AppImage) | Allow it to run: *Properties > Executable*, or `chmod +x` |
+
+The warnings appear because the app is not signed with a paid Apple or Microsoft
+certificate. The files are built from this repository by
+[GitHub Actions](.github/workflows/desktop.yml).
+
+On Windows the app uses Microsoft's WebView2, which is part of Windows 11 and of
+up-to-date Windows 10; if it is missing, the app says where to get it. On Linux
+it needs a distribution from 2022 or later (glibc 2.35).
 
 ![The desktop app: designed pairs and the amplicon map](docs/gui.png)
+
+To build it yourself:
 
 ```sh
 # Ubuntu 24.04: apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
@@ -268,9 +288,12 @@ project is dual licensed as above, without additional terms.
 - **Not compared with experiments:** melting curves.
 - **Approximations:** with only a trace of free Mg²⁺ the Tm is about 1.5 °C below
   the value without Mg²⁺; the Q5 and Phusion presets do not reproduce the NEB
-  calculator; the desktop app (in Italian) leaves the probe out of the order CSV.
-- **Systems:** the desktop app was tested on Linux only; the masker has not been
-  tried on Windows or macOS.
+  calculator; the desktop app leaves the probe out of the order CSV.
+- **Systems:** the desktop app was started and used to design primers on Windows
+  Server 2025, macOS 15 (Intel) and Ubuntu 24.04 and 26.04. The macOS file also
+  contains the Apple Silicon build, not started on such a Mac yet. Saving files
+  and printing to PDF have not been tried yet; the masker has not been tried on
+  Windows or macOS.
 
 The model assumptions are listed in the
 [technical notes](docs/technical.md) (in Italian).

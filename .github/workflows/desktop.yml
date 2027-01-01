@@ -1,11 +1,11 @@
 # Builds the desktop app for each system and starts it on clean machines.
-# Pushing a tag such as v0.1.0 also publishes a release with the files.
+# Pushing a branch such as release/v0.1.0 also prepares a draft release with the
+# files and the screenshots: check them, remove the screenshots and publish it.
 name: Desktop app
 
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
     paths: [".github/**", "crates/**", "gui/**"]
 
 permissions:
@@ -21,7 +21,7 @@ jobs:
       matrix:
         include:
           - { os: windows-2025, file: PrimerDesign-windows-x64.exe }
-          - { os: macos-15, file: PrimerDesign-macos-universal.zip }
+          - { os: macos-15-intel, file: PrimerDesign-macos-universal.zip }
           # The oldest Ubuntu available: the AppImage needs its glibc or newer.
           - { os: ubuntu-22.04, file: PrimerDesign-linux-x86_64.AppImage }
     runs-on: ${{ matrix.os }}
@@ -62,13 +62,12 @@ jobs:
       matrix:
         include:
           - { os: windows-2025, file: PrimerDesign-windows-x64.exe }
-          - { os: macos-15, file: PrimerDesign-macos-universal.zip }
           - { os: macos-15-intel, file: PrimerDesign-macos-universal.zip }
           - { os: ubuntu-24.04, file: PrimerDesign-linux-x86_64.AppImage }
           - { os: ubuntu-26.04, file: PrimerDesign-linux-x86_64.AppImage }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
-    steps:
+    steps: &start
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
@@ -85,6 +84,9 @@ jobs:
           chmod +x ${{ matrix.file }}
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends xvfb xauth xdotool xclip imagemagick
+          # Graphics and font libraries of any desktop, missing on these servers.
+          sudo apt-get install -yq --no-install-recommends libegl1 libgl1 libgles2 libgbm1 \
+            libwayland-client0 libfontconfig1 libasound2t64
           xvfb-run -s "-screen 0 1400x900x24" bash .github/smoke/linux.sh ./${{ matrix.file }} ${{ matrix.os }}.png
       - if: always()
         uses: actions/upload-artifact@v7
@@ -92,8 +94,19 @@ jobs:
           name: screenshot-${{ matrix.os }}
           path: ${{ matrix.os }}.png
 
+  # Apart, because often no such machine is free: the release does not wait.
+  start-apple-silicon:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, file: PrimerDesign-macos-universal.zip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps: *start
+
   release:
-    if: github.ref_type == 'tag'
+    if: startsWith(github.ref_name, 'release/')
     needs: start
     runs-on: ubuntu-24.04
     permissions:
@@ -104,10 +117,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          pattern: PrimerDesign-*
           merge-multiple: true
           path: files
-      - run: >
-          gh release create "$GITHUB_REF_NAME" files/*
-          --verify-tag --title "PrimerDesign ${GITHUB_REF_NAME#v}"
-          --notes-file docs/release-notes.md
+      - run: |
+          tag=${GITHUB_REF_NAME#release/}
+          gh release create "$tag" files/* --draft --target "$GITHUB_SHA" \
+            --title "PrimerDesign ${tag#v}" --notes-file docs/release-notes.md
