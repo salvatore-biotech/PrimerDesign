@@ -245,18 +245,20 @@ cargo run --release
 
 - A sinistra sequenza, lunghezza del prodotto, polimerasi e pulsante, con
   regione, vincoli e condizioni in gruppi richiudibili; a destra la tabella delle
-  coppie e, per quella scelta, le schede Mappa, Strutture e Melting (SVG). Il PDF
+  coppie e, per quella scelta, le schede Map, Structures e Melting (SVG). Il PDF
   contiene tutto.
 - Posizioni contate da 1, estremi inclusi.
 - Export CSV (colonne e codici del foglio ordini IDT; il formato Sigma non è
   stato verificato), TSV, FASTA; il PDF si ottiene dalla
   finestra di stampa.
-- I calcoli girano fuori dal thread dell'interfaccia; «Interrompi» ferma il
+- I calcoli girano fuori dal thread dell'interfaccia; «Stop» ferma il
   design.
-- Provata solo su Linux (display virtuale). Non sono stati provati Windows,
-  macOS, la finestra di salvataggio e la stampa.
+- L'interfaccia è in inglese. `.github/workflows/desktop.yml` compila l'app per
+  Windows, macOS (universale) e Linux (AppImage), la avvia e disegna primer su
+  ogni sistema; un tag `v*` pubblica la release. Non sono state provate la
+  finestra di salvataggio e la stampa.
 - Offre sonda qPCR e libreria di mispriming. La sonda entra in TSV, FASTA e
-  PDF, non nel CSV d'ordine (servono fluoroforo e quencher). Non crea installer (`bundle.active` è `false`).
+  PDF, non nel CSV d'ordine (servono fluoroforo e quencher). Non crea installer: ogni sistema ha un solo file da aprire.
 - Font IBM Plex inclusi (SIL OFL 1.1, `ui/fonts/LICENSE-IBM-Plex.txt`).
 
 ## Benchmark
