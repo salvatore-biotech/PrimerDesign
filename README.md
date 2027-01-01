@@ -130,11 +130,11 @@ margin is small. Both tools still have errors of several degrees.
   every pair that could amplify something else is dropped, the criterion of
   Primer-BLAST ([Ye et al. 2012](https://doi.org/10.1186/1471-2105-13-134)): a
   site counts when it has at most 1 mismatch in the last 5 bases at the 3' end and
-  at most 3 in all (`--max-mismatches`, up to 5), and a pair is dropped when two
+  at most 4 in all (`--max-mismatches`, up to 5), and a pair is dropped when two
   such sites, of either primer, face each other within 4000 bp. The search
   compares every position on both strands, so it cannot miss a site, and needs no
-  index: on the whole human genome (hg38, 3.1 Gb) a design takes about 15 s, file
-  reading included, with 1.1 GB of memory on 4 cores; on *E. coli* 0.04 s. Primer3
+  index: on the whole human genome (hg38, 3.1 Gb) a design takes 10 to 40 s for
+  most genes, file reading included, with 1.1 GB of memory on 4 cores; on *E. coli* 0.04 s. Primer3
   does not search a genome.
 - **Human and *E. coli* built in.** At its first start the desktop app downloads
   both genomes from NCBI (GRCh38 *no-alt analysis set*, 873 MB, and K-12 MG1655,
@@ -331,8 +331,10 @@ project is dual licensed as above, without additional terms.
 - **Bench data** cover one annealing temperature (60 °C) and primers that had
   already passed their authors' design rules.
 - **Genome check:** sites with insertions or deletions are not searched. Primer-BLAST
-  counts up to 5 mismatches; the default here is 3, because in an exhaustive search
-  of a human-sized genome 5 would reject nearly every pair by chance. In a
+  counts up to 5 mismatches; the default here is 4, because in an exhaustive search
+  of a human-sized genome 5 would reject nearly every pair by chance. Genes with many
+  pseudogenes (GAPDH) may have no pair at 4: the app then offers pairs unique at 3 and
+  says so. In a
   transcriptome, splice variants of the same gene count as unintended products: use
   the genome, or one transcript per gene.
 - **Not compared with experiments:** melting curves.

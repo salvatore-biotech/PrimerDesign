@@ -13,8 +13,7 @@ use crate::specificity::Strand;
 
 /// Bases at a primer's 3' end among which at most one may mismatch.
 pub const THREE_PRIME: usize = 5;
-/// Largest `max_mismatches`: what the 3-bit counter of the kernel can hold
-/// with room to spare.
+/// Largest `max_mismatches`: beyond, almost every pair has some product.
 const MAX_SEARCH_MISMATCHES: u8 = 5;
 /// Shortest and longest primer searched.
 const PRIMER_LEN: std::ops::RangeInclusive<usize> = 6..=64;
@@ -65,7 +64,7 @@ pub struct SiteSearch {
 impl Default for SiteSearch {
     fn default() -> Self {
         Self {
-            max_mismatches: 3,
+            max_mismatches: 4,
             max_sites: 65_536,
         }
     }
@@ -313,6 +312,25 @@ struct Builder {
 }
 
 impl Builder {
+    fn new() -> Self {
+        Self {
+            genome: Genome {
+                hi: Vec::new(),
+                lo: Vec::new(),
+                bad: Vec::new(),
+                contigs: Vec::new(),
+                len: 0,
+            },
+            word: [0; 3],
+            filled: 0,
+            line_start: true,
+            in_header: false,
+            any_header: false,
+            // So that a base before any header is refused.
+            new_record: true,
+        }
+    }
+
     #[inline]
     fn push(&mut self, class: u8) {
         let class = u64::from(class);
@@ -434,121 +452,203 @@ impl Builder {
     }
 }
 
-/// One base of a primer as the kernel compares it.
-#[derive(Clone, Copy)]
-struct Step {
-    /// Offset from the start of the window.
-    offset: usize,
-    /// Code the window must have there.
-    code: usize,
+/// A primer as the genome's planes show one of its sites, leftmost base in the
+/// lowest bit: a minus site in the low bits of its words, a plus site in the
+/// high ones, so that the 3' end stays put whatever the length.
+struct Query {
+    /// Index of the primer.
+    primer: usize,
+    len: usize,
+    hi: u64,
+    lo: u64,
+    /// The bits in use.
+    mask: u64,
 }
 
-/// The primer on one strand, from its 3' end outward.
-fn steps(primer: &[Base], strand: Strand) -> Vec<Step> {
-    let len = primer.len();
-    let step = |offset: usize, base: Base| Step {
-        offset,
-        code: base as usize,
-    };
-    (0..len)
-        .map(|from_end| {
-            let base = primer[len - 1 - from_end];
-            match strand {
-                Strand::Plus => step(len - 1 - from_end, base),
-                Strand::Minus => step(from_end, base.complement()),
+/// Primers with the same bases at the 3' end on one strand, which share the
+/// search for it.
+struct Seed {
+    strand: Strand,
+    /// The 3' end as the genome shows it, from left to right.
+    codes: [usize; THREE_PRIME],
+    queries: Vec<Query>,
+}
+
+fn seeds(primers: &[Vec<Base>]) -> Vec<Seed> {
+    let mut seeds: Vec<Seed> = Vec::new();
+    for (primer, bases) in primers.iter().enumerate() {
+        let len = bases.len();
+        for strand in [Strand::Plus, Strand::Minus] {
+            let shown: Vec<usize> = match strand {
+                Strand::Plus => bases.iter().map(|&b| b as usize).collect(),
+                Strand::Minus => (bases.iter().rev().map(|b| b.complement() as usize)).collect(),
+            };
+            let (shift, end, mask) = match strand {
+                Strand::Plus => (64 - len, len - THREE_PRIME, !0 << (64 - len)),
+                Strand::Minus => (0, 0, !0 >> (64 - len)),
+            };
+            let plane = |bit: usize| {
+                let codes = shown.iter().enumerate();
+                codes.fold(0, |plane, (at, &code)| {
+                    plane | (((code as u64 >> bit) & 1) << (at + shift))
+                })
+            };
+            let query = Query {
+                primer,
+                len,
+                hi: plane(1),
+                lo: plane(0),
+                mask,
+            };
+            let mut codes = [0; THREE_PRIME];
+            codes.copy_from_slice(&shown[end..end + THREE_PRIME]);
+            let known = seeds
+                .iter_mut()
+                .find(|s| s.strand == strand && s.codes == codes);
+            match known {
+                Some(seed) => seed.queries.push(query),
+                None => seeds.push(Seed {
+                    strand,
+                    codes,
+                    queries: vec![query],
+                }),
             }
-        })
-        .collect()
+        }
+    }
+    seeds
 }
 
-/// Mismatch words of one block by window offset and expected code, shared by
-/// all primers.
-type Table = [[[u64; W]; 4]; *PRIMER_LEN.end()];
+/// Set bits that `positions` lists without a branch.
+const AT_ONCE: usize = 4;
 
-/// Fills the first `offsets` entries of `table` from the planes of a block.
-#[inline]
-#[allow(clippy::needless_range_loop)] // fixed indices vectorize
-fn fill(
-    table: &mut Table,
-    hi: &[u64; W + 1],
-    lo: &[u64; W + 1],
-    bad: &[u64; W + 1],
-    offsets: usize,
+/// Lists the set bits of a block in `out`; returns how many. Most words have
+/// one or none, at random: a loop over each would be mispredicted every time.
+#[inline(always)]
+fn positions(block: &[u64; W], out: &mut [u16; W * 64 + AT_ONCE]) -> usize {
+    let mut count = 0;
+    for (word, &bits) in block.iter().enumerate() {
+        let mut left = bits;
+        let total = bits.count_ones() as usize;
+        for group in (0..total.max(1)).step_by(AT_ONCE) {
+            for slot in 0..AT_ONCE {
+                out[count + group + slot] = (word * 64) as u16 + left.trailing_zeros() as u16;
+                left &= left.wrapping_sub(1);
+            }
+        }
+        count += total;
+    }
+    count
+}
+
+/// [`Genome::scan`] with the best instructions this processor has.
+#[allow(unsafe_code)]
+fn scan_fastest(
+    genome: &Genome,
+    seeds: &[Seed],
+    range: std::ops::Range<usize>,
+    allowed: u32,
+    report: &mut impl FnMut(usize, Site),
 ) {
-    for (offset, x) in table.iter_mut().take(offsets).enumerate() {
-        let (down, up) = (offset & 63, 63 - (offset & 63));
-        let shifted = |p: &[u64; W + 1], i: usize| (p[i] >> down) | ((p[i + 1] << 1) << up);
-        for i in 0..W {
-            let (h, l, b) = (shifted(hi, i), shifted(lo, i), shifted(bad, i));
-            x[0][i] = h | l | b;
-            x[1][i] = h | !l | b;
-            x[2][i] = !h | l | b;
-            x[3][i] = !h | !l | b;
-        }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("bmi1")
+        && is_x86_feature_detected!("bmi2")
+        && is_x86_feature_detected!("lzcnt")
+        && is_x86_feature_detected!("popcnt")
+    {
+        // SAFETY: the processor has every feature that the function enables.
+        return unsafe { genome.scan_avx2(seeds, range, allowed, report) };
     }
+    genome.scan(seeds, range, allowed, report);
 }
 
-/// Windows of one block: a bit is a window start.
-struct Block {
-    dead: [u64; W],
-    /// Bit `n` of the counter of each window.
-    count: [[u64; W]; 3],
+/// The indices in `Table::pairs` of a 3' end.
+#[inline(always)]
+fn pair_codes(codes: &[usize; THREE_PRIME]) -> [usize; 2] {
+    [0, 2].map(|at| ((codes[at] & 3) << 2) | (codes[at + 1] & 3))
 }
 
-/// Compares the windows starting in the block of `table`, or `None` once all
-/// are lost. The counters start at `bias`, 7 minus the mismatches allowed, so
-/// that a carry out means too many.
-#[inline]
-#[allow(clippy::needless_range_loop)] // fixed indices vectorize
-fn scan(table: &Table, steps: &[Step], bias: u8) -> Option<Block> {
-    let bit = |n: u8| 0u64.wrapping_sub(u64::from((bias >> n) & 1));
-    let mut c = [[bit(0); W], [bit(1); W], [bit(2); W]];
-    let mut dead = [0u64; W];
-    let mut one = [0u64; W];
-    for (n, step) in steps.iter().enumerate() {
-        let x = &table[step.offset & 63][step.code & 3];
-        for i in 0..W {
-            let carry = c[0][i] & x[i];
-            c[0][i] ^= x[i];
-            let second = c[1][i] & carry;
-            c[1][i] ^= carry;
-            dead[i] |= c[2][i] & second;
-            c[2][i] ^= second;
-        }
-        if n < THREE_PRIME {
+/// Where a block has at least one mismatch, and at least two.
+type Wrong = [[u64; W]; 2];
+
+/// What the seeds share in one block: the comparisons with every pair of bases
+/// at offsets 0 and 1 and at offsets 2 and 3, and with every base at offset 4.
+struct Table {
+    pairs: [[Wrong; 16]; 2],
+    last: [[u64; W]; 4],
+}
+
+impl Table {
+    const EMPTY: Self = Self {
+        pairs: [[[[0; W]; 2]; 16]; 2],
+        last: [[0; W]; 4],
+    };
+
+    /// Fills the table from the planes of a block, but for the pairs of bases
+    /// whose bit in `used` is not set.
+    #[inline(always)]
+    #[allow(clippy::needless_range_loop)] // fixed indices vectorize
+    fn fill(&mut self, hi: &[u64; W + 1], lo: &[u64; W + 1], bad: &[u64; W + 1], used: [u16; 2]) {
+        let mut single = [[[0u64; W]; 4]; THREE_PRIME];
+        for (offset, x) in single.iter_mut().enumerate() {
+            let (down, up) = (offset & 63, 63 - (offset & 63));
+            let shifted = |p: &[u64; W + 1], i: usize| (p[i] >> down) | ((p[i + 1] << 1) << up);
             for i in 0..W {
-                dead[i] |= one[i] & x[i];
-                one[i] |= x[i];
+                let (h, l, b) = (shifted(hi, i), shifted(lo, i), shifted(bad, i));
+                x[0][i] = h | l | b;
+                x[1][i] = h | !l | b;
+                x[2][i] = !h | l | b;
+                x[3][i] = !h | !l | b;
             }
         }
-        // From the 12th base on, every 4 bases.
-        if n >= 11 && (n - 11) % 4 == 0 && dead.iter().fold(!0, |all, &d| all & d) == !0 {
-            return None;
+        for (half, pairs) in self.pairs.iter_mut().enumerate() {
+            for (code, [one, two]) in pairs.iter_mut().enumerate() {
+                if (used[half] >> code) & 1 == 0 {
+                    continue;
+                }
+                let (a, b) = (
+                    &single[2 * half][code >> 2],
+                    &single[2 * half + 1][code & 3],
+                );
+                for i in 0..W {
+                    one[i] = a[i] | b[i];
+                    two[i] = a[i] & b[i];
+                }
+            }
         }
+        self.last = single[4];
     }
-    Some(Block { dead, count: c })
+
+    /// The places of the block with at most one mismatch to `codes`.
+    #[inline(always)]
+    #[allow(clippy::needless_range_loop)] // fixed indices vectorize
+    fn places(&self, codes: &[usize; THREE_PRIME]) -> [u64; W] {
+        let [first, second] = pair_codes(codes);
+        let [a, b] = &self.pairs[0][first];
+        let [c, d] = &self.pairs[1][second];
+        let e = &self.last[codes[4] & 3];
+        let mut places = [0; W];
+        for i in 0..W {
+            places[i] = !(b[i] | d[i] | (a[i] & c[i]) | ((a[i] | c[i]) & e[i]));
+        }
+        places
+    }
+}
+
+/// The 64 bits of `plane` from position `start`, which may lie up to 64 before
+/// the first one (as a wrapped number): what is outside reads as zero.
+#[inline(always)]
+fn bits(plane: &[u64], start: usize) -> u64 {
+    let (word, down) = ((start as isize >> 6) as usize, start % 64);
+    let get = |index: usize| plane.get(index).copied().unwrap_or(0);
+    (get(word) >> down) | ((get(word.wrapping_add(1)) << 1) << (63 - down))
 }
 
 impl Genome {
     /// Reads FASTA, ignoring case. IUPAC ambiguity codes, `N` and `U` never
     /// match. Setting `cancel` stops with [`PrimerError::Cancelled`].
     pub fn read(mut reader: impl BufRead, cancel: Option<&AtomicBool>) -> Result<Self> {
-        let mut builder = Builder {
-            genome: Genome {
-                hi: Vec::new(),
-                lo: Vec::new(),
-                bad: Vec::new(),
-                contigs: Vec::new(),
-                len: 0,
-            },
-            word: [0; 3],
-            filled: 0,
-            line_start: true,
-            in_header: false,
-            any_header: false,
-            // So that a base before any header is refused.
-            new_record: true,
-        };
+        let mut builder = Builder::new();
         loop {
             check(cancel)?;
             let chunk = match reader.fill_buf() {
@@ -672,6 +772,153 @@ impl Genome {
         start + len <= end
     }
 
+    /// Reports the sites of `seeds` whose 3' end begins in the blocks `range`.
+    #[inline(always)]
+    fn scan(
+        &self,
+        seeds: &[Seed],
+        range: std::ops::Range<usize>,
+        allowed: u32,
+        report: &mut impl FnMut(usize, Site),
+    ) {
+        let mut used = [0u16; 2];
+        for seed in seeds {
+            for (used, code) in used.iter_mut().zip(pair_codes(&seed.codes)) {
+                *used |= 1 << code;
+            }
+        }
+        let mut table = Table::EMPTY;
+        let mut places = [0; W * 64 + AT_ONCE];
+        for block in range {
+            let first = block * W;
+            let window = |plane: &[u64]| {
+                plane
+                    .get(first..first + W + 1)
+                    .and_then(|s| <[u64; W + 1]>::try_from(s).ok())
+            };
+            let (Some(hi), Some(lo), Some(bad)) =
+                (window(&self.hi), window(&self.lo), window(&self.bad))
+            else {
+                break;
+            };
+            // No place in a block that is invalid as far as it reads.
+            if bad.iter().all(|&w| w == !0) {
+                continue;
+            }
+            table.fill(&hi, &lo, &bad, used);
+            for seed in seeds {
+                let count = positions(&table.places(&seed.codes), &mut places);
+                for &at in &places[..count] {
+                    let place = first * 64 + usize::from(at);
+                    let from = match seed.strand {
+                        Strand::Plus => place.wrapping_add(THREE_PRIME).wrapping_sub(64),
+                        Strand::Minus => place,
+                    };
+                    let (hi, lo) = (bits(&self.hi, from), bits(&self.lo, from));
+                    for query in &seed.queries {
+                        let wrong = ((hi ^ query.hi) | (lo ^ query.lo)) & query.mask;
+                        if wrong.count_ones() <= allowed {
+                            self.confirm(seed.strand, query, place, allowed, report);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`Genome::scan`] for processors with 256-bit vectors.
+    ///
+    /// # Safety
+    ///
+    /// The processor must have all the features listed.
+    #[cfg(target_arch = "x86_64")]
+    #[allow(unsafe_code)]
+    #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+    unsafe fn scan_avx2(
+        &self,
+        seeds: &[Seed],
+        range: std::ops::Range<usize>,
+        allowed: u32,
+        report: &mut impl FnMut(usize, Site),
+    ) {
+        self.scan(seeds, range, allowed, report);
+    }
+
+    /// Reports `query` at the 3' end `place` if it really is a site: invalid
+    /// bases and the ends of sequences count too.
+    #[cold]
+    fn confirm(
+        &self,
+        strand: Strand,
+        query: &Query,
+        place: usize,
+        allowed: u32,
+        report: &mut impl FnMut(usize, Site),
+    ) {
+        let start = match strand {
+            Strand::Plus => (place + THREE_PRIME).checked_sub(query.len),
+            Strand::Minus => Some(place),
+        };
+        let Some(start) = start.filter(|&s| self.inside(s, query.len)) else {
+            return;
+        };
+        // To the low bits, where the window read from `start` has its first.
+        let down = query.mask.trailing_zeros();
+        let wrong = (bits(&self.hi, start) ^ (query.hi >> down))
+            | (bits(&self.lo, start) ^ (query.lo >> down))
+            | bits(&self.bad, start);
+        let mismatches = (wrong & (query.mask >> down)).count_ones();
+        if mismatches <= allowed {
+            let site = Site {
+                start: start as u64,
+                strand,
+                mismatches: mismatches as u8,
+            };
+            report(query.primer, site);
+        }
+    }
+
+    /// The stretches around `places`, each widened by `margin` on both sides
+    /// within its sequence and merged where they overlap, as a small genome of
+    /// their own: what amplifies there amplifies here. `None` without places.
+    #[must_use]
+    pub fn around(&self, places: &[Amplicon], margin: usize) -> Option<Self> {
+        let mut spans: Vec<(usize, usize)> = places
+            .iter()
+            .map(|place| {
+                let index = self.contig(place.start as usize);
+                let end = self.contigs.get(index + 1).map_or(self.len, |&s| s - 1);
+                (
+                    (place.start as usize)
+                        .saturating_sub(margin)
+                        .max(self.contigs[index]),
+                    (place.end as usize).saturating_add(margin).min(end),
+                )
+            })
+            .collect();
+        spans.sort_unstable();
+        spans.dedup_by(|next, last| {
+            let joined = next.0 <= last.1;
+            if joined {
+                last.1 = last.1.max(next.1);
+            }
+            joined
+        });
+        let mut builder = Builder::new();
+        builder.any_header = true;
+        for (from, to) in spans {
+            builder.new_record = true;
+            builder.start_record().ok()?;
+            for at in from..to {
+                let bit = |plane: &[u64]| ((plane[at / 64] >> (at % 64)) & 1) as u8;
+                // An invalid base has its own class.
+                let class = (bit(&self.hi) << 1) | bit(&self.lo);
+                builder.push(if bit(&self.bad) == 1 { BAD } else { class });
+            }
+        }
+        builder.finish().ok()
+    }
+
     /// For each primer, every site on both strands with at most one mismatch
     /// among its last [`THREE_PRIME`] bases and at most
     /// `search.max_mismatches` in all, in order of position; `None` if there
@@ -700,74 +947,21 @@ impl Genome {
                 return Err(PrimerError::AmbiguousBase { position });
             }
         }
-        let strands = [Strand::Plus, Strand::Minus];
-        let queries: Vec<[Vec<Step>; 2]> = primers
-            .iter()
-            .map(|p| strands.map(|s| steps(p, s)))
-            .collect();
+        let seeds = seeds(primers);
         let found: Vec<AtomicUsize> = primers.iter().map(|_| AtomicUsize::new(0)).collect();
-        let bias = 7 - search.max_mismatches;
-        let longest = primers.iter().map(Vec::len).max().unwrap_or(0);
+        let allowed = u32::from(search.max_mismatches);
         let blocks = self.len.div_ceil(64).div_ceil(W);
         let parts: Vec<Vec<(usize, Site)>> = (0..blocks.div_ceil(TASK_BLOCKS))
             .into_par_iter()
             .map(|task| {
                 check(cancel)?;
                 let mut out = Vec::new();
-                let mut table: Table = [[[0; W]; 4]; *PRIMER_LEN.end()];
-                for block in task * TASK_BLOCKS..blocks.min((task + 1) * TASK_BLOCKS) {
-                    let first = block * W;
-                    let window = |plane: &[u64]| {
-                        plane
-                            .get(first..first + W + 1)
-                            .and_then(|s| <[u64; W + 1]>::try_from(s).ok())
-                    };
-                    let (Some(hi), Some(lo), Some(bad)) =
-                        (window(&self.hi), window(&self.lo), window(&self.bad))
-                    else {
-                        break;
-                    };
-                    // No window of a block that is invalid as far as it reads.
-                    if bad.iter().all(|&w| w == !0) {
-                        continue;
+                let range = task * TASK_BLOCKS..blocks.min((task + 1) * TASK_BLOCKS);
+                scan_fastest(self, &seeds, range, allowed, &mut |primer, site| {
+                    if found[primer].fetch_add(1, Ordering::Relaxed) < search.max_sites {
+                        out.push((primer, site));
                     }
-                    fill(&mut table, &hi, &lo, &bad, longest);
-                    for (index, query) in queries.iter().enumerate() {
-                        if found[index].load(Ordering::Relaxed) > search.max_sites {
-                            continue;
-                        }
-                        for (strand, steps) in strands.into_iter().zip(query) {
-                            let Some(result) = scan(&table, steps, bias) else {
-                                continue;
-                            };
-                            for i in 0..W {
-                                let mut alive = !result.dead[i];
-                                while alive != 0 {
-                                    let bit = alive.trailing_zeros();
-                                    alive &= alive - 1;
-                                    let start = (first + i) * 64 + bit as usize;
-                                    if !self.inside(start, steps.len()) {
-                                        continue;
-                                    }
-                                    let value = |n: usize| ((result.count[n][i] >> bit) & 1) as u8;
-                                    let total = value(0) | (value(1) << 1) | (value(2) << 2);
-                                    if found[index].fetch_add(1, Ordering::Relaxed)
-                                        < search.max_sites
-                                    {
-                                        out.push((
-                                            index,
-                                            Site {
-                                                start: start as u64,
-                                                strand,
-                                                mismatches: total - bias,
-                                            },
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                });
                 Ok(out)
             })
             .collect::<Result<_>>()?;

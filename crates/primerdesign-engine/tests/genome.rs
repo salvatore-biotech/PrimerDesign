@@ -54,7 +54,7 @@ fn reverse_complement(s: &[u8]) -> Vec<u8> {
 }
 
 /// Every product of the pair, found base by base with the default criteria:
-/// 3 mismatches, 1 among the last 5 bases, 4000 bp.
+/// 4 mismatches, 1 among the last 5 bases, 4000 bp.
 fn products(text: &str, pair: &PrimerPair) -> usize {
     let text = text.as_bytes();
     let (mut plus, mut minus) = (Vec::new(), Vec::new());
@@ -64,7 +64,7 @@ fn products(text: &str, pair: &PrimerPair) -> usize {
         for (at, window) in text.windows(primer.len()).enumerate() {
             let binds = |wanted: &[u8], last: std::ops::Range<usize>| {
                 let differ = |i: &usize| window[*i] != wanted[*i];
-                (0..wanted.len()).filter(differ).count() <= 3 && last.filter(differ).count() <= 1
+                (0..wanted.len()).filter(differ).count() <= 4 && last.filter(differ).count() <= 1
             };
             if binds(primer, primer.len() - 5..primer.len()) {
                 plus.push((at, primer.len()));

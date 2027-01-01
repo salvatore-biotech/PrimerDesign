@@ -1,5 +1,7 @@
-The result now says what the genome check did.
+Every pair proposed is now checked more strictly against the genome.
 
+- A primer is taken to bind with up to 4 mismatches instead of 3 (at most 1 in the last 5 bases at the 3' end). On human MMP9 the old limit let through a first pair that could amplify other places; all 5 pairs now pass. Where no pair passes, as on GAPDH mRNA with its many pseudogenes, the app shows pairs that pass at 3 mismatches and says so.
+- The genome search was rewritten to keep the stricter check fast.
 - Next to the results you read, for example, *Checked against Human (GRCh38): dropped 14 primers that amplify elsewhere*, or that there was nothing to drop. Getting the same pairs with and without a genome is normal when they are already unique.
 - Since 0.1.3 the app downloads the human and *E. coli* genomes from NCBI once, at its first start (873 MB; about 1.7 GB of free disk while it works, 0.8 GB afterwards). Choose one, or your own FASTA file, under *Reference genome*.
 

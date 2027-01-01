@@ -8,7 +8,7 @@ use primerdesign_core::{
     Base, Chemistry, DesignConfig, NormalizedTarget, PrimerError, Result, SeqTarget, Warning,
 };
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel};
-use primerdesign_masker::{Genome, Mask, Site, SnpSet, SpecificityChecker};
+use primerdesign_masker::{Amplicon, Genome, Mask, Site, SnpSet, SpecificityChecker};
 use rayon::prelude::*;
 
 use crate::cache::{CompactPairEval, PairCache};
@@ -63,6 +63,13 @@ const LAZY_RANKED: usize = 256;
 const LAZY_BATCH: usize = 8;
 /// Largest batch with a reference genome, whose scan dwarfs the other checks.
 const GENOME_BATCH: usize = 16;
+/// The same where products already known reject almost every pair.
+const GENOME_SIFTED_BATCH: usize = 2048;
+/// Places with unintended products remembered: enough for the pseudogenes of a
+/// gene, and scanned in well under a millisecond per primer.
+const MAX_HOTSPOTS: usize = 512;
+/// Products looked for with one pair.
+const MAX_PRODUCTS: usize = 64;
 /// Forward primers ranked between two tests of the bound.
 const CHUNK: usize = 512;
 
@@ -290,6 +297,16 @@ impl Annotations {
         let intron = self.intron_starts.is_empty()
             || self.smallest_end.get(first).is_some_and(|&end| end <= to);
         targets && intron
+    }
+}
+
+/// Whether `products` hold the intended amplicon, or `None` if they hold
+/// anything else. One exact product is taken for the intended one.
+fn intended(products: &[Amplicon]) -> Option<bool> {
+    match products {
+        [] => Some(false),
+        [only] if only.perfect => Some(true),
+        _ => None,
     }
 }
 
@@ -982,29 +999,51 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// The pairs of `pairs` that amplify something unintended within
+    /// `hotspots`, a few stretches of the genome: no need to scan all of it.
+    fn fail_within(&self, hotspots: &Genome, pairs: &[Ranked]) -> Result<HashSet<(u32, u32)>> {
+        let primers: Vec<Vec<Base>> = pairs
+            .iter()
+            .flat_map(|&p| <[_; 2]>::from(self.sequences(p)))
+            .collect();
+        let sites = hotspots.sites(&primers, &self.designer.settings.site_search, self.cancel)?;
+        let failing = pairs.iter().zip(sites.chunks_exact(2)).filter(|(p, s)| {
+            s[0].as_ref()
+                .zip(s[1].as_ref())
+                .is_none_or(|(a, b)| intended(&self.products(hotspots, **p, a, b)).is_none())
+        });
+        Ok(failing.map(|(p, _)| (p.left, p.right)).collect())
+    }
+
+    /// What the pair `item` amplifies in `genome` from the sites `a` and `b`.
+    fn products(&self, genome: &Genome, item: Ranked, a: &[Site], b: &[Site]) -> Vec<Amplicon> {
+        let left = self.lefts[item.left as usize].range();
+        let right = self.rights[item.right as usize].range();
+        // The intended product may be longer than the limit for the others.
+        let max =
+            (self.designer.settings.max_off_target_size).max(right.end.saturating_sub(left.start));
+        genome.amplicons(left.len(), a, right.len(), b, max, MAX_PRODUCTS)
+    }
+
     /// Whether the intended amplicon of `item` is in the reference, or `None`
-    /// if the pair would amplify something else too.
+    /// if the pair would amplify something else too, which goes to `places`.
     fn amplifies_only_target(
         &self,
         genome: &Genome,
         item: Ranked,
         found: &GenomeSites,
+        places: &mut Vec<Amplicon>,
     ) -> Option<bool> {
-        let left = self.lefts[item.left as usize];
-        let right = self.rights[item.right as usize];
-        let a = found[0].get(&left.sequence_id)?.as_ref()?;
-        let b = found[1].get(&right.sequence_id)?.as_ref()?;
-        // The intended product may be longer than the limit for the others.
-        let max = (self.designer.settings.max_off_target_size)
-            .max(right.range().end.saturating_sub(left.range().start));
-        // One exact product is the intended one: a second one of any kind
-        // rejects the pair, so two are enough to look for.
-        let products = genome.amplicons(left.range().len(), a, right.range().len(), b, max, 2);
-        match products.as_slice() {
-            [] => Some(false),
-            [only] if only.perfect => Some(true),
-            _ => None,
+        let left = self.lefts[item.left as usize].sequence_id;
+        let right = self.rights[item.right as usize].sequence_id;
+        let a = found[0].get(&left)?.as_ref()?;
+        let b = found[1].get(&right)?.as_ref()?;
+        let products = self.products(genome, item, a, b);
+        let verdict = intended(&products);
+        if verdict.is_none() && places.len() < MAX_HOTSPOTS {
+            places.extend(products);
         }
+        verdict
     }
 
     /// The best `pool_size` valid pairs, in order of penalty, followed, if those
@@ -1027,13 +1066,16 @@ impl Run<'_> {
         } else {
             settings.rank_batch
         };
-        let largest = if genome.is_some() {
+        let mut largest = if genome.is_some() {
             GENOME_BATCH
         } else {
             BATCH
         };
         let mut step = if lazy { LAZY_BATCH } else { largest };
         let mut found = GenomeSites::default();
+        let mut places: Vec<Amplicon> = Vec::new();
+        let mut hotspots: Option<Genome> = None;
+        let mut mapped = 0;
         let mut cache = PairCache::with_budget(settings.cache_bytes);
         let mut known = Specific::default();
         let mut pool = Vec::new();
@@ -1104,8 +1146,9 @@ impl Run<'_> {
                     .map(|(p, value)| ((p.left, p.right), value))
                     .collect();
                 // The dearest check last, on the pairs still standing.
+                let mut failing = HashSet::new();
                 if let Some(genome) = genome {
-                    let viable: Vec<Ranked> = open
+                    let mut viable: Vec<Ranked> = open
                         .iter()
                         .copied()
                         .filter(|p| {
@@ -1117,6 +1160,14 @@ impl Run<'_> {
                                 .is_some_and(|eval| eval.flags == 0)
                         })
                         .collect();
+                    if let Some(hotspots) = &hotspots {
+                        failing = self.fail_within(hotspots, &viable)?;
+                        viable.retain(|p| !failing.contains(&(p.left, p.right)));
+                        // Few are left to scan for: take more at once.
+                        if viable.len() * 4 < failing.len() {
+                            largest = GENOME_SIFTED_BATCH;
+                        }
+                    }
                     self.scan_genome(genome, &viable, &mut found, &mut known, stats)?;
                 }
                 for item in open {
@@ -1144,7 +1195,10 @@ impl Run<'_> {
                         {
                             continue;
                         }
-                        in_reference = self.amplifies_only_target(genome, item, &found);
+                        if !failing.contains(&(item.left, item.right)) {
+                            in_reference =
+                                self.amplifies_only_target(genome, item, &found, &mut places);
+                        }
                         if in_reference.is_none() {
                             stats.off_target += 1;
                             continue;
@@ -1180,6 +1234,10 @@ impl Run<'_> {
                         topping = Some(greedy);
                         restart = true;
                     }
+                }
+                if let Some(genome) = genome.filter(|_| places.len() > mapped) {
+                    hotspots = genome.around(&places, settings.max_off_target_size);
+                    mapped = places.len();
                 }
                 if lazy
                     && topping.is_none()

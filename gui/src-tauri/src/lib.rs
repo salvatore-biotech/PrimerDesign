@@ -368,9 +368,26 @@ pub fn design(
         genome,
         ..Sites::default()
     };
-    let result = designer.design(&target, sites, Some(cancel))?;
+    let mut result = designer.design(&target, sites, Some(cancel))?;
+    // Genes with many pseudogenes may have no pair that passes the full check.
+    let strict = settings.site_search.max_mismatches;
+    let dropped = result.pair_stats.off_target + result.pair_stats.unspecific_primers > 0;
+    let relaxed = genome.is_some() && result.pairs.is_empty() && dropped;
+    if relaxed {
+        let mut settings = settings.clone();
+        settings.site_search.max_mismatches = strict - 1;
+        let designer = Designer::new(&config, &request.conditions.chemistry(), &settings)?;
+        result = designer.design(&target, sites, Some(cancel))?;
+    }
     let p = result.pair_stats;
     let mut warnings: Vec<String> = result.warnings.iter().map(warning).collect();
+    if relaxed && !result.pairs.is_empty() {
+        warnings.push(format!(
+            "No pair is unique with up to {strict} mismatches per primer: these are unique with \
+             up to {} only. Check them before use.",
+            strict - 1
+        ));
+    }
     if !result.selection_optimal {
         warnings.push("The selected pairs may not be the best possible.".into());
     }

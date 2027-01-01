@@ -141,7 +141,8 @@ Allo stesso modo, un loop di 4 che inizia e finisce con G·C o C·G ha −1,0 kc
   poi file `.pdg` nella cartella dati dell'utente. Servono circa 1,7 GB liberi e
   1,2 GB di memoria durante la conversione.
   `ReferenceScan` resta nella libreria per chi deve tenere conto delle varianti.
-- L'unico `unsafe` del workspace è in `map.rs`.
+- `unsafe` nel workspace: la mappatura dei file in `map.rs` e, in `genome.rs`, la
+  chiamata alla scansione compilata per AVX2, dopo averne verificato la presenza.
 
 ## Engine (`primerdesign-engine`)
 
@@ -193,7 +194,7 @@ Allo stesso modo, un loop di 4 che inizia e finisce con G·C o C·G ha −1,0 kc
   voluto entro 4000 bp (F-R, F-F o R-R), il criterio di Ye et al. 2012 (Primer-BLAST,
   doi 10.1186/1471-2105-13-134). Un solo amplicone con entrambi i primer esatti è
   considerato il bersaglio. Un primer con oltre 65 536 siti è scartato.
-  Il default di 3 mismatch è nostro (Ye et al. ne usano fino a 5): in una ricerca
+  Il default di 4 mismatch è nostro (Ye et al. ne usano fino a 5): in una ricerca
   esaustiva su 3 Gb, 5 mismatch darebbero per caso migliaia di siti per primer.
 - **SADDLE:** funzione di badness dell'articolo (Xie et al. 2022); il
   raffreddamento lineare è una scelta nostra.

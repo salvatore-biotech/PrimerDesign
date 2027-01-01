@@ -233,7 +233,7 @@ pub(crate) struct DesignArgs {
     /// Reference genome or transcriptome, FASTA (.gz accepted): drop pairs with unintended amplicons.
     #[arg(long)]
     pub reference: Option<PathBuf>,
-    /// Most mismatches at which a primer is still taken to bind [default: 3].
+    /// Most mismatches at which a primer is still taken to bind [default: 4].
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=5), requires = "reference")]
     pub max_mismatches: Option<u8>,
     /// Longest unintended amplicon that drops a pair, in bp [default: 4000].

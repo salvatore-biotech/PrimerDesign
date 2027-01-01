@@ -201,7 +201,10 @@ fn large_genomes_and_thread_counts_agree() {
         primer(&mut rng, &contigs, 20),
         primer(&mut rng, &contigs, 9),
     ];
-    let search = SiteSearch::default();
+    let search = SiteSearch {
+        max_mismatches: 3,
+        ..SiteSearch::default()
+    };
     let one = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()

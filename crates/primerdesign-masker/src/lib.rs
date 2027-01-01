@@ -6,7 +6,8 @@
 //! - [`SpecificityChecker`]: off-target binding sites in small references.
 //! - [`Genome`]: binding sites and amplicons in whole genomes.
 //!
-//! The only `unsafe` code of the workspace is the memory mapping in `map`.
+//! The only `unsafe` code of the workspace is the memory mapping in `map`
+//! and the call of the vectorized scan in `genome`.
 
 mod genome;
 mod list;

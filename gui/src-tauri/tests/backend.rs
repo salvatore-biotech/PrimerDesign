@@ -197,6 +197,30 @@ fn a_reference_checks_the_pairs() {
 }
 
 #[test]
+fn a_gene_with_close_copies_gets_flagged_pairs() {
+    let mut request = request("taq");
+    request.targets = String::new();
+    // At most 4 bases differ within 23.
+    request.size = [18, 20, 23];
+    let template = design(&request, &AtomicBool::new(false), None)
+        .unwrap()
+        .template;
+    // One base in six differs: most primers have 3 or 4 mismatches there.
+    let copy: String = (template.chars().enumerate())
+        .map(|(at, base)| match base {
+            _ if at % 6 != 0 => base,
+            'A' => 'C',
+            _ => 'A',
+        })
+        .collect();
+    let fasta = format!(">gene\n{template}\n>copy\n{copy}\n");
+    let genome = primerdesign_masker::Genome::read(fasta.as_bytes(), None).unwrap();
+    let got = design(&request, &AtomicBool::new(false), Some(&genome)).unwrap();
+    assert!(!got.pairs.is_empty());
+    assert!(got.warnings.iter().any(|w| w.contains("No pair is unique")));
+}
+
+#[test]
 fn the_window_names_its_reference() {
     let read = |json: &str| serde_json::from_str::<primerdesign_gui::Reference>(json).unwrap();
     assert!(
