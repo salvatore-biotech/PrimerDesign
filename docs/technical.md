@@ -134,6 +134,12 @@ Allo stesso modo, un loop di 4 che inizia e finisce con G·C o C·G ha −1,0 kc
   verticali: ricerca esaustiva sui due filamenti, senza indice. Un sito conta con al
   massimo 1 mismatch nelle ultime 5 basi al 3' e 3 in tutto (fino a 5). Le basi
   ambigue non si appaiano mai; inserzioni e delezioni non sono cercate.
+  `write_packed` salva i piani in un file compatto (`.pdg`, 2 bit per base più gli
+  intervalli ambigui e un'impronta), che `--reference` accetta come un FASTA.
+  L'app scarica da NCBI i genomi umano e di *E. coli* al primo avvio
+  (`gui/src-tauri/src/genomes.rs`): ripresa con `Range`, controllo dell'impronta,
+  poi file `.pdg` nella cartella dati dell'utente. Servono circa 1,7 GB liberi e
+  1,2 GB di memoria durante la conversione.
   `ReferenceScan` resta nella libreria per chi deve tenere conto delle varianti.
 - L'unico `unsafe` del workspace è in `map.rs`.
 

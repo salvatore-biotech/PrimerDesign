@@ -195,3 +195,15 @@ fn a_reference_checks_the_pairs() {
     request.targets.clear();
     assert!(!run(request.sequence.clone(), &request).pairs.is_empty());
 }
+
+#[test]
+fn the_window_names_its_reference() {
+    let read = |json: &str| serde_json::from_str::<primerdesign_gui::Reference>(json).unwrap();
+    assert!(
+        matches!(read(r#"{"builtin":"human"}"#), primerdesign_gui::Reference::Builtin(id) if id == "human")
+    );
+    assert!(matches!(
+        read(r#"{"file":"/x.fa"}"#),
+        primerdesign_gui::Reference::File(_)
+    ));
+}

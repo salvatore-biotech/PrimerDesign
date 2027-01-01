@@ -1,8 +1,7 @@
-Primers that are unique in the genome, and a new icon.
+Human and *E. coli* genomes, ready to use.
 
-- **Reference genome:** choose a FASTA file (`.fa` or `.fa.gz`) and pairs that could amplify anything else in it are dropped, after the criterion of Primer-BLAST ([Ye et al. 2012](https://doi.org/10.1186/1471-2105-13-134)). Every position on both strands is compared, without an index. The whole human genome takes about 15 s the first time and 1.1 GB of memory (4 cores); later designs skip the loading.
-- On the command line: `--reference genome.fa.gz`, with `--max-mismatches` and `--max-off-target-size`.
-- The app has the PrimerDesign logo as its icon.
+- **Downloaded once:** at its first start the app downloads both genomes from NCBI (873 MB for human, GRCh38; 1.4 MB for *E. coli* K-12) and keeps them on disk. You can design primers meanwhile, stop the download, or resume it. It needs about 1.7 GB of free disk while it works, 0.8 GB afterwards.
+- Under *Reference genome* choose **Human**, **E. coli K-12** or **Other**, to give your own FASTA file. Pairs that could amplify anything else in that genome are dropped.
 
 Download one file under **Assets** and open it:
 

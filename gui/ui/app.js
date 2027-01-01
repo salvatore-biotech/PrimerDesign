@@ -7,7 +7,8 @@ const SVG = "http://www.w3.org/2000/svg";
 
 let run = null; // { response, conditions, selected }
 let generation = 0;
-let reference = null; // path of the reference genome
+let referenceFile = null; // path of the user's FASTA
+const BUILTIN = { human: "Human (GRCh38)", ecoli: "E. coli K-12" };
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -40,7 +41,7 @@ function conditions() {
 async function request() {
   const file = $("library").files[0];
   const maxScore = number("library-score"); // read before the file is: it may change meanwhile
-  const chosen = reference;
+  const chosen = reference();
   if (file && file.size > 16 * 1024 * 1024) throw "the library is larger than 16 MiB";
   return {
     probe: $("probe-on").checked
@@ -107,12 +108,13 @@ async function design(event) {
     if (mine !== generation) return;
     run = { response, conditions: sent.conditions, probe: sent.probe, selected: 0,
       library: sent.library && { name: file, max_score: sent.library.max_score },
-      reference: sent.reference && fileName(sent.reference) };
+      reference: sent.reference && (BUILTIN[sent.reference.builtin] ?? fileName(sent.reference.file)) };
     show();
   } catch (error) {
     if (mine !== generation) return;
     status(String(error) === "cancelled" ? "Stopped." : `Error: ${error}`, true);
   } finally {
+    pollGenomes();
     if (mine === generation) $("stop").hidden = true;
   }
 }
@@ -378,7 +380,7 @@ function markChanged() {
     const changed = [...group.querySelectorAll("input:not(:disabled)")]
       .some((input) => input.type === "checkbox"
         ? input.checked !== input.defaultChecked : input.value !== input.defaultValue);
-    group.classList.toggle("changed", changed || (group.id === "reference-group" && reference !== null));
+    group.classList.toggle("changed", changed || (group.id === "reference-group" && $("reference-kind").value !== "none"));
   }
 }
 // The probe fields only count, and are only validated, when a probe is asked for.
@@ -427,21 +429,108 @@ $("library-clear").addEventListener("click", () => {
   markChanged();
 });
 const fileName = (path) => path.split(/[\\/]/).pop();
-function setReference(path) {
-  reference = path;
-  $("reference-name").textContent = path === null ? "" : fileName(path);
-  $("reference-clear").hidden = path === null;
+// What the run is checked against, as the engine side takes it.
+function reference() {
+  const kind = $("reference-kind").value;
+  if (kind === "none") return null;
+  if (kind !== "file") return { builtin: kind };
+  if (referenceFile === null) {
+    $("reference-group").open = true;
+    throw "choose a FASTA file, or set Reference genome to None";
+  }
+  return { file: referenceFile };
+}
+function referenceKind() {
+  const kind = $("reference-kind").value;
+  $("reference-file").hidden = kind !== "file";
+  // A file is chosen again each time: it may have moved.
+  if (kind !== "file") localStorage.setItem("reference", kind);
   markChanged();
 }
+const remembered = localStorage.getItem("reference");
+$("reference-kind").value = Object.hasOwn(BUILTIN, remembered ?? "") ? remembered : "none";
+$("reference-kind").addEventListener("change", referenceKind);
+$("reference-file").hidden = true;
+markChanged();
 $("reference-pick").addEventListener("click", async () => {
   try {
     const path = await invoke("pick_reference", {});
-    if (path !== null) setReference(path);
+    if (path === null) return;
+    referenceFile = path;
+    $("reference-name").textContent = fileName(path);
   } catch (error) {
     status(`Error: ${error}`, true);
   }
 });
-$("reference-clear").addEventListener("click", () => setReference(null));
+
+// The built-in genomes: one line while one is on its way or has failed.
+const WHAT = { human: "human genome", ecoli: "E. coli genome" };
+let polling = null;
+
+function size(bytes) {
+  return `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`;
+}
+
+function linkButton(text, command, id) {
+  const button = el("button", text, "link");
+  button.type = "button";
+  button.addEventListener("click", () => genomeCommand(command, id));
+  return button;
+}
+
+function showGenomes(list) {
+  const active = ["downloading", "preparing", "waiting"];
+  const shown = list.find((g) => g.state === "downloading" || g.state === "preparing")
+    ?? list.find((g) => g.state === "failed")
+    ?? list.find((g) => g.state === "waiting" && g.error);
+  let text = "", action = null;
+  if (shown?.state === "downloading") {
+    const percent = Math.floor((100 * shown.done) / shown.total);
+    text = `Downloading the ${WHAT[shown.id]}: ${percent}% of ${size(shown.total)}`;
+    action = ["Stop", "genome_stop"];
+  } else if (shown?.state === "preparing") {
+    text = `Preparing the ${WHAT[shown.id]}…`;
+  } else if (shown?.state === "failed") {
+    text = `The ${WHAT[shown.id]} was not downloaded. ${shown.error}`;
+    action = ["Retry", "genome_start"];
+  } else if (shown) {
+    text = `${shown.error}: the ${WHAT[shown.id]}.`;
+  }
+  const line = $("download");
+  // Rebuilt only on change, so that a click is never lost.
+  if (line.dataset.shown !== `${text}|${action}`) {
+    line.dataset.shown = `${text}|${action}`;
+    line.replaceChildren(el("span", text), ...(action ? [" ", linkButton(...action, shown.id)] : []));
+    line.hidden = !shown;
+  }
+  const stopped = list.filter((g) => g.state === "stopped");
+  const ids = stopped.map((g) => g.id).join();
+  if ($("genomes-stopped").dataset.shown !== ids) {
+    $("genomes-stopped").dataset.shown = ids;
+    $("genomes-stopped").replaceChildren(...stopped.map((g) => {
+      const name = WHAT[g.id][0].toUpperCase() + WHAT[g.id].slice(1);
+      const row = el("p", `${name} not downloaded `);
+      row.append(linkButton("Download", "genome_start", g.id));
+      return row;
+    }));
+  }
+  return list.some((g) => active.includes(g.state));
+}
+
+async function pollGenomes() {
+  clearTimeout(polling);
+  try {
+    if (showGenomes(await invoke("genomes", {}))) polling = setTimeout(pollGenomes, 1000);
+  } catch (error) {
+    status(`Error: ${error}`, true);
+  }
+}
+
+async function genomeCommand(command, id) {
+  await invoke(command, { id });
+  pollGenomes();
+}
+pollGenomes();
 $("form").addEventListener("input", markChanged);
 $("preset").addEventListener("change", markChanged);
 // A field that fails validation inside a closed group must become visible.

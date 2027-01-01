@@ -52,6 +52,8 @@ jobs:
           sudo apt-get install -yq libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf
           $TAURI build --bundles appimage -- --locked
           cp target/release/bundle/appimage/*.AppImage "$RUNNER_TEMP/${{ matrix.file }}"
+      # The app fetches its genomes itself: HTTPS must work on each system.
+      - run: cargo test --release --locked --test genomes ecoli_from_ncbi -- --ignored --nocapture
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.file }}

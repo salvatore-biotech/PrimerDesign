@@ -136,6 +136,12 @@ margin is small. Both tools still have errors of several degrees.
   index: on the whole human genome (hg38, 3.1 Gb) a design takes about 15 s, file
   reading included, with 1.1 GB of memory on 4 cores; on *E. coli* 0.04 s. Primer3
   does not search a genome.
+- **Human and *E. coli* built in.** At its first start the desktop app downloads
+  both genomes from NCBI (GRCh38 *no-alt analysis set*, 873 MB, and K-12 MG1655,
+  ASM584v2), checks them against a stored fingerprint and keeps them in a compact
+  file (775 MB for human), so they are never downloaded again and load in about a
+  second. An interrupted download resumes; *Stop* cancels it. Any other genome can
+  be given as FASTA.
 - **Other published methods:** DMSO correction after
   [von Ahsen et al. 2001](https://doi.org/10.1093/clinchem/47.11.1956), repeat
   masking after [Kõressaar et al. 2018](https://doi.org/10.1093/bioinformatics/bty036),

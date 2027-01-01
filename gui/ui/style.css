@@ -87,6 +87,8 @@ h3 { font-size: 12px; margin: 12px 0 4px; }
 .check { display: flex; gap: 8px; align-items: center; color: var(--text); }
 .check input { width: auto; margin: 0; }
 input[type=file] { width: 100%; font: inherit; }
+#download { margin: 0 0 12px; }
+button.link { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; }
 #probe-line { margin: 0 0 12px; overflow-wrap: anywhere; }
 summary { cursor: pointer; }
 #shapes { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 8px; }
@@ -106,6 +108,7 @@ svg text { font-size: 12px; }
   :root { --page: #FFFFFF; --panel: #FFFFFF; --line: #999999; --text: #000000; --quiet: #333333;
     --accent: #1F4E79; --forward: #1D6B45; --reverse: #96480A; --probe: #6B3F7F; }
   html, body { height: auto; }
+  #download { display: none; }
   body { display: block; font-size: 10px; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   form, .bar, .tabs, #explain, #facts { display: none; }
   .panel.off { display: block; }

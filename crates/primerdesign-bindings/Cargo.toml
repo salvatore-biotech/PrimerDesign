@@ -23,7 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }
 primerdesign-core.workspace = true
 primerdesign-dp.workspace = true
-primerdesign-engine = { path = "../primerdesign-engine", version = "0.1.2" }
+primerdesign-engine = { path = "../primerdesign-engine", version = "0.1.3" }
 primerdesign-thermo.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

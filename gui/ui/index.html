@@ -44,11 +44,19 @@
 
     <details class="group" id="reference-group">
       <summary>Reference genome</summary>
-      <p>FASTA file (.fa, .fa.gz): pairs that amplify elsewhere are dropped</p>
-      <button id="reference-pick" type="button">Choose file…</button>
-      <span id="reference-name" class="mono"></span>
-      <button id="reference-clear" type="button" hidden>Remove</button>
-      <p class="quiet">Large genomes take a while to load the first time.</p>
+      <label for="reference-kind">Drop pairs that amplify elsewhere in</label>
+      <select id="reference-kind">
+        <option value="none">None</option>
+        <option value="human">Human (GRCh38)</option>
+        <option value="ecoli">E. coli K-12</option>
+        <option value="file">Other (FASTA file)…</option>
+      </select>
+      <p id="reference-file" hidden>
+        <button id="reference-pick" type="button">Choose file…</button>
+        <span id="reference-name" class="mono"></span>
+      </p>
+      <div id="genomes-stopped"></div>
+      <p class="quiet">Human and E. coli come from NCBI.</p>
     </details>
 
     <details class="group">
@@ -118,6 +126,7 @@
   </form>
 
   <section id="results">
+    <p id="download" class="quiet" aria-live="polite" hidden><span></span> <button type="button" class="link"></button></p>
     <div class="bar">
       <p id="status" aria-live="polite">Paste a sequence and press “Design primers”.</p>
       <div id="exports" class="actions" hidden>

@@ -9,8 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use primerdesign_gui::{Conditions, DesignRequest, DesignResponse, Details, Pair};
+use primerdesign_core::PrimerError;
+use primerdesign_gui::genomes::{GenomeStatus, Store};
+use primerdesign_gui::{Conditions, DesignRequest, DesignResponse, Details, Pair, Reference};
 use primerdesign_masker::Genome;
+use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 /// The stop flag of the latest run.
@@ -36,7 +39,7 @@ impl Current {
 type Loaded = (PathBuf, u64, Option<SystemTime>, Arc<Genome>);
 
 #[derive(Default)]
-struct Reference(Arc<Mutex<Option<Loaded>>>);
+struct Cache(Arc<Mutex<Option<Loaded>>>);
 
 /// The genome at `path`, read again only if the file changed. Only one is kept,
 /// and none without a path.
@@ -44,18 +47,21 @@ fn load(
     slot: &Mutex<Option<Loaded>>,
     path: Option<&Path>,
     cancel: &AtomicBool,
-) -> Result<Option<Arc<Genome>>, String> {
+) -> Result<Option<Arc<Genome>>, PrimerError> {
     // Held while reading, so that two genomes are never loaded at once.
     let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // A run already replaced must not undo what the newer one loaded.
     if cancel.load(Ordering::Relaxed) {
-        return Err(primerdesign_core::PrimerError::Cancelled.to_string());
+        return Err(PrimerError::Cancelled);
     }
     let Some(path) = path else {
         *slot = None;
         return Ok(None);
     };
-    let file = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = std::fs::metadata(path).map_err(|source| PrimerError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
     let (len, modified) = (file.len(), file.modified().ok());
     if let Some((p, l, m, genome)) = slot.as_ref() {
         if p == path && *l == len && *m == modified {
@@ -63,7 +69,7 @@ fn load(
         }
     }
     *slot = None; // before reading, to not hold both
-    let genome = Arc::new(Genome::open(path, Some(cancel)).map_err(|e| e.to_string())?);
+    let genome = Arc::new(Genome::open(path, Some(cancel))?);
     *slot = Some((path.to_path_buf(), len, modified, Arc::clone(&genome)));
     Ok(Some(genome))
 }
@@ -79,16 +85,47 @@ async fn blocking<T: Send + 'static>(
 #[tauri::command]
 async fn design(
     current: tauri::State<'_, Current>,
-    reference: tauri::State<'_, Reference>,
+    cache: tauri::State<'_, Cache>,
+    store: tauri::State<'_, Arc<Store>>,
     request: DesignRequest,
 ) -> Result<DesignResponse, String> {
     let cancel = current.replace();
-    let slot = Arc::clone(&reference.0);
+    let slot = Arc::clone(&cache.0);
+    let store = Arc::clone(&store);
     blocking(move || {
-        let genome = load(&slot, request.reference.as_deref(), &cancel)?;
+        let (path, builtin) = match &request.reference {
+            None => (None, None),
+            Some(Reference::File(path)) => (Some(path.clone()), None),
+            Some(Reference::Builtin(id)) => (Some(store.path(id)?), Some(id)),
+        };
+        let genome =
+            load(&slot, path.as_deref(), &cancel).map_err(|error| match (builtin, error) {
+                (Some(id), PrimerError::InvalidParameter { .. }) => {
+                    store.discard(id);
+                    "The stored genome was damaged and is being downloaded again.".to_owned()
+                }
+                (_, error) => error.to_string(),
+            })?;
         primerdesign_gui::design(&request, &cancel, genome.as_deref()).map_err(|e| e.to_string())
     })
     .await
+}
+
+/// Where the built-in genomes stand.
+#[tauri::command]
+fn genomes(store: tauri::State<'_, Arc<Store>>) -> Vec<GenomeStatus> {
+    store.status()
+}
+
+#[tauri::command]
+fn genome_stop(store: tauri::State<'_, Arc<Store>>, id: String) {
+    store.stop(&id);
+}
+
+/// Downloads or resumes a stopped or failed genome.
+#[tauri::command]
+fn genome_start(store: tauri::State<'_, Arc<Store>>, id: String) {
+    store.start(&id);
 }
 
 /// Asks for the reference genome. Only its path goes to the window: these
@@ -162,14 +199,23 @@ fn main() {
     let run = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Current::default())
-        .manage(Reference::default())
+        .manage(Cache::default())
+        .setup(|app| {
+            // The download runs on its own thread: the window does not wait.
+            let dir = app.path().app_local_data_dir()?.join("genomes");
+            app.manage(Arc::new(Store::new(dir)));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             design,
             cancel,
             details,
             export,
             print,
-            pick_reference
+            pick_reference,
+            genomes,
+            genome_stop,
+            genome_start
         ])
         .run(tauri::generate_context!());
     if let Err(error) = run {

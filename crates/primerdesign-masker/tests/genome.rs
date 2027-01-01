@@ -281,3 +281,65 @@ fn gzip_equals_plain_and_bad_input_is_refused() {
     assert!(genome.sites(&short, &SiteSearch::default(), None).is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn packed(genome: &Genome) -> Vec<u8> {
+    let mut out = Vec::new();
+    genome.write_packed(&mut out).unwrap();
+    out
+}
+
+fn reopen(name: &str, bytes: &[u8]) -> primerdesign_core::Result<Genome> {
+    let path = std::env::temp_dir().join(format!("pd-{name}-{}.pdg", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let read = Genome::open(&path, None);
+    std::fs::remove_file(path).unwrap();
+    read
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(60))]
+
+    #[test]
+    fn packed_files_give_the_genome_back(seed in any::<u64>()) {
+        let mut rng = Rng(seed);
+        let mut contigs = contigs(&mut rng);
+        // Runs of N across words and at both ends.
+        for c in &mut contigs {
+            if rng.below(2) == 0 {
+                let from = rng.below(c.len());
+                let to = (from + rng.below(200)).min(c.len());
+                c[from..to].fill(b'N');
+            }
+        }
+        let genome = Genome::read(fasta(&contigs, 70, "\n").as_bytes(), None).unwrap();
+        let bytes = packed(&genome);
+        let back = reopen("round", &bytes).unwrap();
+        prop_assert_eq!(back.checksum(), genome.checksum());
+        prop_assert!(back == genome);
+        // Any flipped bit and any cut are noticed.
+        let mut flipped = bytes.clone();
+        flipped[rng.below(bytes.len())] ^= 1 << rng.below(8);
+        prop_assert!(reopen("flip", &flipped).map_or(true, |g| g != genome));
+        prop_assert!(reopen("cut", &bytes[..8 + rng.below(bytes.len() - 8)]).is_err());
+    }
+}
+
+#[test]
+fn hostile_packed_headers_are_refused() {
+    let genome = Genome::read(">a\nACGTNACGT\n>b\nGGGG\n".as_bytes(), None).unwrap();
+    let bytes = packed(&genome);
+    // Length, sequence count, second start, run count, first run.
+    for at in [8, 16, 32, 40, 48, 56] {
+        for value in [0, 1, 1 << 35, 1 << 62, u64::MAX] {
+            let mut bad = bytes.clone();
+            bad[at..at + 8].copy_from_slice(&u64::to_le_bytes(value));
+            if bad != bytes {
+                assert!(reopen("hostile", &bad).is_err(), "{at} {value}");
+            }
+        }
+    }
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert!(reopen("longer", &longer).is_err());
+    assert!(reopen("magic", b"PDGENOM1").is_err());
+}

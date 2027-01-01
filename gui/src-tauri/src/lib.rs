@@ -3,6 +3,8 @@
 //!
 //! Positions crossing this boundary are 1-based and include both ends.
 
+pub mod genomes;
+
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
@@ -35,6 +37,16 @@ pub struct Conditions {
     pub dna_nm: f64,
     /// DMSO in percent.
     pub dmso_pct: f64,
+}
+
+/// The genome a run is checked against.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reference {
+    /// A built-in one, by identifier.
+    Builtin(String),
+    /// A FASTA file of the user's.
+    File(PathBuf),
 }
 
 /// One design run.
@@ -70,7 +82,7 @@ pub struct DesignRequest {
     pub library: Option<LibraryRequest>,
     /// Reference genome or transcriptome; the caller loads it.
     #[serde(default)]
-    pub reference: Option<PathBuf>,
+    pub reference: Option<Reference>,
 }
 
 /// Constraints of the probe; the rest are the engine defaults.
