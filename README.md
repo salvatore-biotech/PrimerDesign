@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" width="300" alt="PrimerDesign logo: a DNA helix with a forward and a reverse primer">
+</p>
+
 # PrimerDesign
 
 **PCR primer design in Rust: one engine for the command line, Python,
