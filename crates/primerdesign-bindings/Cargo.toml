@@ -1,0 +1,36 @@
+[package]
+name = "primerdesign-bindings"
+description = "Python and WebAssembly bindings of PrimerDesign"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "primerdesign_bindings"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+python = ["dep:pyo3"]
+# Set by maturin: the extension must not link libpython.
+extension-module = ["python", "pyo3/extension-module", "pyo3/abi3-py39"]
+wasm = ["dep:wasm-bindgen", "dep:serde_json"]
+
+[dependencies]
+pyo3 = { version = "0.30", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+primerdesign-core.workspace = true
+primerdesign-dp.workspace = true
+primerdesign-engine = { path = "../primerdesign-engine", version = "0.1.0" }
+primerdesign-thermo.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon.workspace = true
+
+# PyO3 and wasm-bindgen expand to `unsafe` code, which `forbid` would reject.
+# No `unsafe` is written by hand here.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"

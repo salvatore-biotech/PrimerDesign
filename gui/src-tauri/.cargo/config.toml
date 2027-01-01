@@ -1,0 +1,4 @@
+# Workspace resolver "2" is not MSRV-aware by default: pick dependency versions
+# that still build on the declared `rust-version`.
+[resolver]
+incompatible-rust-versions = "fallback"

@@ -1,0 +1,7 @@
+/target
+__pycache__/
+fuzz/artifacts
+fuzz/corpus
+fuzz/target
+gui/src-tauri/gen
+gui/src-tauri/target

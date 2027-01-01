@@ -1,2 +1,276 @@
 # PrimerDesign
-Clean-room PCR/qPCR primer design engine in Rust (MIT/Apache-2.0). Memory-safe, thread-safe thermodynamics and dynamic programming with CLI, Python, WASM, and Tauri GUI.
+
+**PCR primer design in Rust: one engine for the command line, Python,
+WebAssembly and the desktop.**
+
+![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
+![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange)
+![Status: early release](https://img.shields.io/badge/status-0.1%20early-yellow)
+
+PrimerDesign is a clean-room implementation written from the scientific
+literature (some parameter tables were transcribed via seqfold, MIT). It contains
+no Primer3 code or data, and you can use it under a permissive license, also
+inside commercial software.
+
+> **Version 0.1.** The models are checked against published measurements. Primers
+> designed by this software have not been tested at the bench yet
+> ([work in progress](#work-in-progress)).
+
+## Why PrimerDesign instead of Primer3
+
+[Primer3](https://doi.org/10.1093/nar/gks596) is the established tool. These are
+the reasons to choose PrimerDesign, each with what it rests on. Details and
+method are in [docs/benchmarks.md](docs/benchmarks.md); Primer3 was run as
+primer3-py 2.4.0.
+
+### 1. It throws away fewer working primers because of hairpins
+
+We ran 3549 published qPCR primer pairs with known outcome through both hairpin
+filters: rice ([Caldana et al. 2007](https://doi.org/10.1186/1746-4811-3-7)) and
+*Medicago truncatula*
+([Kakar et al. 2008](https://doi.org/10.1186/1746-4811-4-18)). Share of the 3348
+**working** pairs that each filter would have rejected (lower is better):
+
+| Hairpin filter | Rice | Medicago |
+|---|---:|---:|
+| Primer3, default (47 °C) | 40.5 % | 23.2 % |
+| PrimerDesign with the limit at the same 47 °C | 30.8 % | 15.1 % |
+| **PrimerDesign, default (Taq: 55 °C)** | **12.6 %** | **4.4 %** |
+
+PrimerDesign rows count its whole hairpin filter, including the rejection of
+hairpins below −3 kcal/mol at 37 °C in 1 M Na⁺.
+
+Working pairs with a hairpin melting between 47 and 55 °C were about one point
+less efficient than those below 47 °C (not statistically significant: p = 0.16
+in rice, 0.59 in *Medicago*). Above 55 °C the loss was three points in rice
+(p = 0.01) and not detectable in *Medicago*.
+
+What this does not mean: **neither tool predicts which pairs will fail.** No
+hairpin filter, ours or Primer3's, separated the 201 failed pairs from the rest
+(area under the ROC curve 0.4 to 0.58, where 0.5 is chance). The default limit
+was also chosen by looking at these data, all annealed at 60 °C, and Primer3's
+limit is a setting that can be raised too.
+
+### 2. A permissive license
+
+MIT or Apache-2.0, also inside commercial software. Primer3 is GPL-2.0-or-later
+([its manual](https://primer3.ut.ee/primer3web_help.htm), which also gives the
+47 °C default).
+
+### 3. Speed and memory
+
+primer3-py against PrimerDesign on one thread of the same 4-core shared machine.
+Measured on 1 January 2027 with the current defaults. Medians of 5 random templates per size: read them as orders of
+magnitude.
+
+| | PrimerDesign | Primer3 |
+|---|---:|---:|
+| Design, 1 kb template | **10 ms** | 18 ms |
+| Design, 100 kb template | **409 ms** (198 ms on 4 threads) | 832 ms |
+| Design with qPCR probe, 100 kb | **738 ms** | 1542 ms |
+| Design with a 100 kb random mispriming library, 10 kb template | **58 ms** | 360 ms |
+| 100 pairs, 10 kb template | **125 ms** | 289 ms |
+| Peak memory, 100 kb design, one thread | **101 MB** | 147 MB |
+| Hairpin / self-dimer, 25 nt | **25 / 67 µs** | 44 / 318 µs |
+
+Design times use each tool's own structure filters. In the last row the work is
+not identical: PrimerDesign pairs Watson-Crick bases only and returns just ΔG,
+primer3-py a full result object. The cases where Primer3 is faster are under [work in progress](#work-in-progress).
+
+### 4. Accurate Tm with magnesium out of the box
+
+Mean error on 618 melting temperatures measured in Mg²⁺ buffers
+([Owczarzy et al. 2008](https://doi.org/10.1021/bi702363u)): **1.57 °C** for
+PrimerDesign, 4.10 °C for Primer3 with its default salt correction. Primer3 set
+to the `owczarzy` correction does as well (1.62 °C). The equation was fitted by
+its authors on these same data, so this shows a correct default, not an
+independent validation. Without Mg²⁺ the two defaults are level (1.09 against
+1.10 °C, 60 points).
+
+### 5. Hairpin melting temperatures closer to measurements
+
+Mean error on hairpins with a perfect stem
+([Ke et al. 2025](https://doi.org/10.1038/s41467-025-60455-4)):
+
+| Data | Hairpins | PrimerDesign | Primer3 |
+|---|---:|---:|---:|
+| Optical melting | 93 | **8.1 °C** | 10.2 °C |
+| Array Melt, calibrated on optical melting | 7880 | **5.6 °C** | 5.9 °C |
+
+Two loop terms of PrimerDesign were fitted on the Array Melt data and checked on
+some of the optical melts, so neither row is fully independent; on Array Melt the
+margin is small. Both tools still have errors of several degrees.
+
+## What was done
+
+- **Written from the literature.** Clean-room Rust implementation with no Primer3
+  code or data. The base nearest-neighbor parameters are the published ones of
+  [SantaLucia & Hicks (2004)](https://doi.org/10.1146/annurev.biophys.32.110601.141800),
+  the same family Primer3 builds on: the difference is not better physics in the
+  base model. Salt corrections are from
+  [Owczarzy 2004](https://doi.org/10.1021/bi034621r),
+  [2008](https://doi.org/10.1021/bi702363u) and SantaLucia & Hicks.
+- **Corrected against measurements.** The hairpin limit now follows the
+  annealing temperature. Two terms that are not in the published model were added
+  for 4-base loops, fitted on measured melting temperatures
+  ([Ke et al. 2025](https://doi.org/10.1038/s41467-025-60455-4)): +1.0 kcal/mol
+  for special tetraloops closed by A·T, −1.0 kcal/mol for loops whose first and
+  last bases are G·C or C·G.
+- **Other published methods:** DMSO correction after
+  [von Ahsen et al. 2001](https://doi.org/10.1093/clinchem/47.11.1956), repeat
+  masking after [Kõressaar et al. 2018](https://doi.org/10.1093/bioinformatics/bty036),
+  mispriming alignment after
+  [Smith & Waterman 1981](https://doi.org/10.1016/0022-2836(81)90087-5), multiplex
+  optimization (SADDLE, library only) after
+  [Xie et al. 2022](https://doi.org/10.1038/s41467-022-29500-4).
+- **Checked.** Tests against published values and Biopython; pair selection is
+  compared with an exhaustive search; Primer3 is used only as an external black
+  box in the benchmark scripts.
+- **Built to be embedded.** No global state, the same result with any number of
+  threads, Python module that releases the GIL, WebAssembly bindings, command
+  line and desktop app, qPCR probes and mispriming libraries.
+
+## Quick start
+
+You need [Rust](https://rustup.rs) 1.85 or later. From a copy of this repository:
+
+```sh
+cargo install --path crates/primerdesign-cli
+primerdesign design template.fa --num-return 5
+```
+
+```sh
+primerdesign design template.fa --probe                 # primers and qPCR probe
+primerdesign design template.fa --mispriming-library repeats.fa
+primerdesign design template.fa --reference genome.fa   # per-primer specificity
+primerdesign tm ACGTTGCAAGGCTAACGT --ta 55
+primerdesign thal PRIMER1 PRIMER2 --mode end3           # dimers and hairpins
+primerdesign melt SEQUENCE --from 70 --to 100 --step 0.5
+primerdesign mask build counts.txt --k 11 --out 11.list # repeat masking
+```
+
+Input can be FASTA, JSON or Boulder-IO (a subset of Primer3's tags).
+
+### Python
+
+```sh
+pip install maturin
+cd crates/primerdesign-bindings
+maturin build --release      # then pip install the wheel it prints
+```
+
+```python
+import primerdesign
+
+primerdesign.calc_tm("AGCGGATAACAATTTCACAC", mg_mm=2.0)
+
+session = primerdesign.ThermoSession(dmso_pct=5.0)
+result = session.design(template, product_size=(100, 300), num_return=5, probe=True)
+for pair in result["pairs"]:
+    print(pair["left"], pair["right"], pair["product_size"])
+```
+
+### WebAssembly
+
+```sh
+cargo build --release -p primerdesign-bindings --features wasm --target wasm32-unknown-unknown
+wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release/primerdesign_bindings.wasm
+```
+
+### Desktop app
+
+A [Tauri](https://tauri.app) app with amplicon map, hairpin and dimer views and
+melting curves, with optional qPCR probes and a mispriming library. The
+interface is in Italian. Tested on Linux only so far.
+
+![The desktop app: designed pairs and the amplicon map](docs/gui.png)
+
+```sh
+# Ubuntu 24.04: apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+cd gui/src-tauri && cargo run --release
+```
+
+## What is inside
+
+| Crate | Content |
+|---|---|
+| `primerdesign-core` | Sequences, targets, chemistry, settings |
+| `primerdesign-thermo` | Nearest-neighbor duplexes, salt and cosolvent corrections, melting curves |
+| `primerdesign-dp` | Hairpins and dimers with bulges, internal loops and multiloops |
+| `primerdesign-masker` | k-mer repeat masking, SNPs, reference specificity |
+| `primerdesign-engine` | Candidate and pair selection; SADDLE multiplex optimization (library only) |
+| `primerdesign-cli` | The `primerdesign` command |
+| `primerdesign-bindings` | Python and WebAssembly |
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo bench -p primerdesign-benchmarks
+```
+
+## References
+
+- SantaLucia J. & Hicks D. (2004). [*Annu. Rev. Biophys. Biomol. Struct.* 33:415](https://doi.org/10.1146/annurev.biophys.32.110601.141800).
+- Owczarzy R. et al. (2004). [*Biochemistry* 43:3537](https://doi.org/10.1021/bi034621r).
+- Owczarzy R. et al. (2008). [*Biochemistry* 47:5336](https://doi.org/10.1021/bi702363u).
+- von Ahsen N. et al. (2001). [*Clin. Chem.* 47:1956](https://doi.org/10.1093/clinchem/47.11.1956).
+- Kõressaar T. et al. (2018). [*Bioinformatics* 34:1937](https://doi.org/10.1093/bioinformatics/bty036).
+- Smith T.F. & Waterman M.S. (1981). [*J. Mol. Biol.* 147:195](https://doi.org/10.1016/0022-2836(81)90087-5).
+- Xie N.G. et al. (2022). [*Nat. Commun.* 13:1881](https://doi.org/10.1038/s41467-022-29500-4).
+- Untergasser A. et al. (2012). [*Nucleic Acids Res.* 40:e115](https://doi.org/10.1093/nar/gks596) (Primer3).
+- Caldana C. et al. (2007). [*Plant Methods* 3:7](https://doi.org/10.1186/1746-4811-3-7).
+- Kakar K. et al. (2008). [*Plant Methods* 4:18](https://doi.org/10.1186/1746-4811-4-18).
+- Johnston A.D. et al. (2019). [*Sci. Rep.* 9:209](https://doi.org/10.1038/s41598-018-36612-9).
+- Ke Y. et al. (2025). [*Nat. Commun.* 16](https://doi.org/10.1038/s41467-025-60455-4), data: [GreenleafLab/nnn_paper](https://github.com/GreenleafLab/nnn_paper).
+
+## License
+
+Licensed under either [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at
+your option. Third-party data and fonts are credited in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+Unless you state otherwise, any contribution you submit for inclusion in this
+project is dual licensed as above, without additional terms.
+
+## Work in progress
+
+- **Not yet tested at the bench:** the published pairs above were designed by
+  others.
+- **Agreement with Primer3:** on 300 random templates Primer3 accepts 1122 of the
+  1500 pairs chosen here and rejects the other 378 for a hairpin. About half of
+  that comes from its stricter limit, the rest from the different hairpin model:
+  with our limit at 47 °C (`--max-hairpin-tm 47`) it accepted 1311.
+- **Q5 and Phusion presets:** the hairpin limit follows the annealing
+  temperature, 60 to 63 °C there. The data above do not support limits above
+  55 °C; use `--max-hairpin-tm 55`.
+- **Very stable hairpins:** 93 working rice pairs that we accept, with a hairpin
+  above 57 °C for Primer3, were somewhat less efficient (0.71 against about 0.75).
+- **Hairpins with bulges or mismatches** come out about 14 °C too stable
+  (Primer3 about 19 °C), on Array Melt data.
+- **Primer dimers:** the default limit catches about a third of the dimers seen
+  on gels ([Johnston et al. 2019](https://doi.org/10.1038/s41598-018-36612-9)).
+- **Speed:** on a 1 kb template Primer3 is faster when 20 or 50 pairs are asked
+  (42 against 74 ms, 98 against 102 ms). Requests that cannot be met on long
+  templates can take tens of seconds. The WebAssembly tests
+  have not been rerun since the hairpin change.
+- **Coverage:** only part of Primer3's options and tags; templates up to 1 Mb;
+  mispriming libraries take oligos up to 63 nt; GenomeTester4 `.list` files
+  cannot be read yet; probes are not checked against `--reference` or k-mer masks.
+- **Large requests** may not return the provably best set
+  (`selection_optimal` is then false).
+- **No G·T pairs** inside helices, so structures that rely on them are missed.
+- **Bench data** cover one annealing temperature (60 °C) and primers that had
+  already passed their authors' design rules.
+- **Specificity** looks at single primers, not off-target amplicons, and scans the
+  whole reference: fine for small genomes, not for the human genome.
+- **Not compared with experiments:** melting curves.
+- **Approximations:** with only a trace of free Mg²⁺ the Tm is about 1.5 °C below
+  the value without Mg²⁺; the Q5 and Phusion presets do not reproduce the NEB
+  calculator; the desktop app (in Italian) leaves the probe out of the order CSV.
+- **Systems:** the desktop app was tested on Linux only; the masker has not been
+  tried on Windows or macOS.
+
+The model assumptions are listed in the
+[technical notes](docs/technical.md) (in Italian).
