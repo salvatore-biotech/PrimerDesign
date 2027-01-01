@@ -159,6 +159,9 @@ pub struct DesignResponse {
     pub pairs: Vec<Pair>,
     /// Non-fatal findings.
     pub warnings: Vec<String>,
+    /// Primers and pairs dropped because they amplify elsewhere in the
+    /// reference genome; `None` without one.
+    pub dropped: Option<[u64; 2]>,
     /// Rejection counts: forward, reverse, pairs.
     pub explain: [String; 3],
 }
@@ -391,6 +394,7 @@ pub fn design(
         id,
         template,
         warnings,
+        dropped: genome.map(|_| [p.unspecific_primers, p.off_target]),
         explain: [
             explain(&result.left_stats),
             explain(&result.right_stats),

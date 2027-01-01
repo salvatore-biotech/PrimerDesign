@@ -1,7 +1,7 @@
-Human and *E. coli* genomes, ready to use.
+The result now says what the genome check did.
 
-- **Downloaded once:** at its first start the app downloads both genomes from NCBI (873 MB for human, GRCh38; 1.4 MB for *E. coli* K-12) and keeps them on disk. You can design primers meanwhile, stop the download, or resume it. It needs about 1.7 GB of free disk while it works, 0.8 GB afterwards.
-- Under *Reference genome* choose **Human**, **E. coli K-12** or **Other**, to give your own FASTA file. Pairs that could amplify anything else in that genome are dropped.
+- Next to the results you read, for example, *Checked against Human (GRCh38): dropped 14 primers that amplify elsewhere*, or that there was nothing to drop. Getting the same pairs with and without a genome is normal when they are already unique.
+- Since 0.1.3 the app downloads the human and *E. coli* genomes from NCBI once, at its first start (873 MB; about 1.7 GB of free disk while it works, 0.8 GB afterwards). Choose one, or your own FASTA file, under *Reference genome*.
 
 Download one file under **Assets** and open it:
 

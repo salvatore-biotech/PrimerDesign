@@ -119,13 +119,22 @@ async function design(event) {
   }
 }
 
+// What the genome check did: the same pairs as without it are often right.
+function checked({ dropped: [primers, pairs], pairs: found }) {
+  const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+  const out = [primers && count(primers, "primer"), pairs && count(pairs, "pair")].filter(Boolean);
+  const result = out.length ? `dropped ${out.join(" and ")} that amplify elsewhere`
+    : found.length ? "nothing to drop, these pairs amplify nothing else" : "nothing dropped";
+  return `Checked against ${run.reference}: ${result}.`;
+}
+
 function show() {
   const { response } = run;
   const count = response.pairs.length;
   status(count
     ? `${response.id}: ${response.template.length} bp, ${count} ${count === 1 ? "pair" : "pairs"}. Positions counted from 1.`
     : `${response.id}: no pair meets the constraints.`, !count);
-  if (run.reference) $("status").textContent += ` Checked against ${run.reference}.`;
+  if (run.reference) $("status").textContent += ` ${checked(response)}`;
   $("warnings").replaceChildren(...response.warnings.map((w) => el("li", w)));
   const [forward, reverse, pairs] = response.explain;
   $("explain").querySelector("div").replaceChildren(
