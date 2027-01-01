@@ -130,18 +130,28 @@ margin is small. Both tools still have errors of several degrees.
   every pair that could amplify something else is dropped, the criterion of
   Primer-BLAST ([Ye et al. 2012](https://doi.org/10.1186/1471-2105-13-134)): a
   site counts when it has at most 1 mismatch in the last 5 bases at the 3' end and
-  at most 4 in all (`--max-mismatches`, up to 5), and a pair is dropped when two
-  such sites, of either primer, face each other within 4000 bp. The search
+  at most 4 in all (`--max-mismatches`), or 5 if BLAST would report it with
+  Primer-BLAST's settings (an exact run of 7 bases and a local score of at least 12
+  on the human genome, 11 on its transcripts: a rule that predicted every one of
+  70,000 sites checked with BLAST+ 2.12). A pair is dropped when two such sites, of
+  either primer, face each other within 4000 bp; on transcripts (`--transcripts`)
+  only splice variants of one gene are allowed. Checked with BLAST+ itself, none of
+  the 30 pairs designed on the mRNAs of MMP9, TP53, IL6, MMP2, LDHA and ACTB has a
+  product in another place of the genome or in another gene's transcripts. The search
   compares every position on both strands, so it cannot miss a site, and needs no
   index: on the whole human genome (hg38, 3.1 Gb) a design takes 10 to 40 s for
   most genes, file reading included, with 1.1 GB of memory on 4 cores; on *E. coli* 0.04 s. Primer3
   does not search a genome.
 - **Human and *E. coli* built in.** At its first start the desktop app downloads
-  both genomes from NCBI (GRCh38 *no-alt analysis set*, 873 MB, and K-12 MG1655,
-  ASM584v2), checks them against a stored fingerprint and keeps them in a compact
-  file (775 MB for human), so they are never downloaded again and load in about a
-  second. An interrupted download resumes; *Stop* cancels it. Any other genome can
-  be given as FASTA.
+  from NCBI the human genome (GRCh38 *no-alt analysis set*, 873 MB), the human
+  RefSeq transcripts (GRCh38.p14, 136 MB) and *E. coli* K-12 MG1655 (ASM584v2),
+  checks each against a stored fingerprint and keeps them in compact files (775 MB
+  and 186 MB for human), so they are never downloaded again. With *Human* a pair
+  is checked against the genome and the transcripts; until the transcripts have
+  arrived, against the genome alone, and the results say so. In Primer-BLAST the
+  other splice variants of your own gene still appear unless *Allow splice
+  variants* is ticked. An interrupted download resumes; *Stop* cancels it. Any
+  other genome can be given as FASTA.
 - **Other published methods:** DMSO correction after
   [von Ahsen et al. 2001](https://doi.org/10.1093/clinchem/47.11.1956), repeat
   masking after [Kõressaar et al. 2018](https://doi.org/10.1093/bioinformatics/bty036),
@@ -331,10 +341,12 @@ project is dual licensed as above, without additional terms.
 - **Bench data** cover one annealing temperature (60 °C) and primers that had
   already passed their authors' design rules.
 - **Genome check:** sites with insertions or deletions are not searched. Primer-BLAST
-  counts up to 5 mismatches; the default here is 4, because in an exhaustive search
-  of a human-sized genome 5 would reject nearly every pair by chance. Genes with many
-  pseudogenes (GAPDH) may have no pair at 4: the app then offers pairs unique at 3 and
-  says so. In a
+  counts up to 5 mismatches; here, of the sites with 5 only those
+  that BLAST reports count (`--no-blast` ignores them too): all of them would reject
+  nearly every pair by chance in a human-sized genome. The check imitates Primer-BLAST
+  and has not been compared with the NCBI site itself. Genes with many
+  pseudogenes (GAPDH) may have no pair that passes: the app then offers pairs that pass
+  a weaker check (4, then 3 mismatches, without the Primer-BLAST sites) and warns. In a
   transcriptome, splice variants of the same gene count as unintended products: use
   the genome, or one transcript per gene.
 - **Not compared with experiments:** melting curves.

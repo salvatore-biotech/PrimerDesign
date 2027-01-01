@@ -380,7 +380,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "primerdesign-cli"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "clap",
  "ctrlc",
@@ -396,14 +396,14 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "primerdesign-dp"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "primerdesign-core",
  "primerdesign-thermo",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-engine"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "hashbrown",
  "primerdesign-core",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-masker"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "flate2",
  "memmap2",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-thermo"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "primerdesign-core",
 ]

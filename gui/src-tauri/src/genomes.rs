@@ -3,7 +3,8 @@
 //!
 //! For each genome `ID` the directory holds `ID.pdg` once ready, before that
 //! `ID.fna.gz.part`, and `ID.stopped` if the user does not want it to start by
-//! itself.
+//! itself. A genome with transcripts gets `ID.rna.pdg` after it, the same way:
+//! until then it is used on its own.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -41,6 +42,19 @@ pub struct Spec {
     pub size: u64,
     /// [`Genome::checksum`] of its sequences.
     pub checksum: u64,
+    /// Its RNA, checked along with it.
+    pub transcripts: Option<Source>,
+}
+
+/// A file to fetch.
+#[derive(Debug, Clone)]
+pub struct Source {
+    /// The gzip compressed FASTA.
+    pub url: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// [`Genome::checksum`] of its sequences.
+    pub checksum: u64,
 }
 
 /// E. coli first: it is ready in seconds.
@@ -58,6 +72,7 @@ pub fn built_ins() -> Vec<Spec> {
             ),
             size: 1_379_902,
             checksum: ECOLI_CHECKSUM,
+            transcripts: None,
         },
         Spec {
             id: "human",
@@ -70,6 +85,14 @@ pub fn built_ins() -> Vec<Spec> {
             ),
             size: 872_949_833,
             checksum: HUMAN_CHECKSUM,
+            transcripts: Some(Source {
+                url: format!(
+                    "{NCBI}/GCF/000/001/405/GCF_000001405.40_GRCh38.p14/\
+                     GCF_000001405.40_GRCh38.p14_rna.fna.gz"
+                ),
+                size: 135_641_837,
+                checksum: HUMAN_RNA_CHECKSUM,
+            }),
         },
     ]
 }
@@ -77,6 +100,7 @@ pub fn built_ins() -> Vec<Spec> {
 // Of the files whose MD5 NCBI publishes, downloaded on 2027-01-01.
 const ECOLI_CHECKSUM: u64 = 0x2b9b_be15_328e_2540;
 const HUMAN_CHECKSUM: u64 = 0xf279_1ae8_d9a9_9f68;
+const HUMAN_RNA_CHECKSUM: u64 = 0x64b4_5df5_20cd_b902;
 
 /// Timing and network choices; tests shorten the waits.
 #[derive(Debug, Clone)]
@@ -138,6 +162,8 @@ pub struct GenomeStatus {
     pub total: u64,
     /// Why it failed, or why it waits.
     pub error: Option<String>,
+    /// The genome is on disk: all of the above is about its transcripts.
+    pub transcripts: bool,
 }
 
 struct Entry {
@@ -195,21 +221,15 @@ impl Store {
         let entries = specs
             .iter()
             .map(|spec| {
-                let ready = file(&dir, spec.id, "pdg").is_file();
-                let state = if ready {
-                    State::Ready
-                } else if file(&dir, spec.id, "stopped").exists() {
-                    State::Stopped
-                } else {
-                    State::Waiting
+                let missing = missing(&dir, spec);
+                let state = match missing {
+                    None => State::Ready,
+                    Some(_) if file(&dir, spec.id, "stopped").exists() => State::Stopped,
+                    Some(_) => State::Waiting,
                 };
                 Entry {
                     state,
-                    done: if ready {
-                        spec.size
-                    } else {
-                        length(&file(&dir, spec.id, "fna.gz.part"))
-                    },
+                    done: done(&dir, spec, missing),
                     error: None,
                     stop: Arc::default(),
                 }
@@ -239,13 +259,22 @@ impl Store {
             .specs
             .iter()
             .zip(entries.iter())
-            .map(|(spec, entry)| GenomeStatus {
-                id: spec.id,
-                name: spec.name,
-                state: entry.state,
-                done: entry.done,
-                total: spec.size,
-                error: entry.error.clone(),
+            .map(|(spec, entry)| {
+                let transcripts = missing(&self.shared.dir, spec) == Some(Part::Transcripts);
+                let part = if transcripts {
+                    Part::Transcripts
+                } else {
+                    Part::Genome
+                };
+                GenomeStatus {
+                    id: spec.id,
+                    name: spec.name,
+                    state: entry.state,
+                    done: entry.done,
+                    total: source(spec, part).1,
+                    error: entry.error.clone(),
+                    transcripts,
+                }
             })
             .collect()
     }
@@ -289,8 +318,42 @@ impl Store {
         };
         let mut entries = self.shared.entries();
         let _ = fs::remove_file(self.shared.file(index, "pdg"));
-        entries[index].done = 0;
-        self.shared.queue(index, &mut entries[index]);
+        self.shared.restart(index, &mut entries[index]);
+    }
+
+    /// Deletes transcripts found damaged and gets them again.
+    pub fn discard_transcripts(&self, id: &str) {
+        let Some(index) = self.shared.index(id) else {
+            return;
+        };
+        let mut entries = self.shared.entries();
+        let _ = fs::remove_file(self.shared.file(index, "rna.pdg"));
+        self.shared.restart(index, &mut entries[index]);
+    }
+
+    /// The file of the transcripts of a genome, or why they cannot be checked
+    /// yet; `None` for a genome that has none.
+    #[must_use]
+    pub fn transcripts(&self, id: &str) -> Option<Result<PathBuf, String>> {
+        let index = self.shared.index(id)?;
+        let size = self.shared.specs[index].transcripts.as_ref()?.size;
+        let path = self.shared.file(index, "rna.pdg");
+        if path.is_file() {
+            return Some(Ok(path));
+        }
+        let entries = self.shared.entries();
+        let entry = &entries[index];
+        let why = match entry.state {
+            State::Downloading => format!(
+                "they are still downloading ({}%)",
+                entry.done.saturating_mul(100) / size.max(1)
+            ),
+            State::Preparing => "they are still being prepared".to_owned(),
+            _ => "they have not been downloaded".to_owned(),
+        };
+        Some(Err(format!(
+            "Transcripts are not checked: {why}. Primer-BLAST may show other products."
+        )))
     }
 
     /// The file of a ready genome, or what to tell the user.
@@ -300,11 +363,16 @@ impl Store {
             .index(id)
             .ok_or_else(|| format!("Unknown genome {id:?}."))?;
         let spec = &self.shared.specs[index];
+        let path = self.shared.file(index, "pdg");
         let entries = self.shared.entries();
         let entry = &entries[index];
         let what = spec.what;
+        // Ready on its own, whatever its transcripts are doing.
+        if path.is_file() {
+            return Ok(path);
+        }
         Err(match entry.state {
-            State::Ready => return Ok(self.shared.file(index, "pdg")),
+            State::Ready => return Ok(path),
             State::Downloading => format!(
                 "The {what} is still downloading ({}%).",
                 entry.done.saturating_mul(100) / spec.size.max(1)
@@ -332,6 +400,48 @@ impl Drop for Store {
 
 fn file(dir: &Path, id: &str, extension: &str) -> PathBuf {
     dir.join(format!("{id}.{extension}"))
+}
+
+/// One of the files of a genome, in the order they are fetched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Genome,
+    Transcripts,
+}
+
+impl Part {
+    fn extension(self, of: &str) -> String {
+        match self {
+            Self::Genome => of.to_owned(),
+            Self::Transcripts => format!("rna.{of}"),
+        }
+    }
+}
+
+/// The first file of `spec` that is not ready.
+fn missing(dir: &Path, spec: &Spec) -> Option<Part> {
+    if !file(dir, spec.id, "pdg").is_file() {
+        Some(Part::Genome)
+    } else if spec.transcripts.is_some() && !file(dir, spec.id, "rna.pdg").is_file() {
+        Some(Part::Transcripts)
+    } else {
+        None
+    }
+}
+
+/// Address, size and checksum of a part.
+fn source(spec: &Spec, part: Part) -> (&str, u64, u64) {
+    match (part, &spec.transcripts) {
+        (Part::Transcripts, Some(rna)) => (&rna.url, rna.size, rna.checksum),
+        _ => (&spec.url, spec.size, spec.checksum),
+    }
+}
+
+/// Bytes already there of what `spec` still misses; all if nothing.
+fn done(dir: &Path, spec: &Spec, missing: Option<Part>) -> u64 {
+    missing.map_or(spec.size, |part| {
+        length(&file(dir, spec.id, &part.extension("fna.gz.part")))
+    })
 }
 
 fn length(path: &Path) -> u64 {
@@ -365,6 +475,17 @@ impl Shared {
         self.wake.notify_all();
     }
 
+    /// Queues again a genome that lost a file, ending a run on its other one.
+    fn restart(&self, index: usize, entry: &mut Entry) {
+        entry.stop.store(true, Ordering::Relaxed);
+        entry.done = done(
+            &self.dir,
+            &self.specs[index],
+            missing(&self.dir, &self.specs[index]),
+        );
+        self.queue(index, entry);
+    }
+
     /// Changes the entry unless the run that holds `stop` was stopped.
     fn update(&self, index: usize, stop: &Arc<AtomicBool>, change: impl FnOnce(&mut Entry)) {
         let mut entries = self.entries();
@@ -389,6 +510,7 @@ impl Shared {
         }
         for index in 0..self.specs.len() {
             let _ = fs::remove_file(self.file(index, "pdg.tmp"));
+            let _ = fs::remove_file(self.file(index, "rna.pdg.tmp"));
         }
         Ok(Some(lock))
     }
@@ -419,12 +541,12 @@ impl Shared {
                             if entry.state != State::Waiting {
                                 continue;
                             }
-                            if self.file(i, "pdg").is_file() {
+                            let missing = missing(&self.dir, &self.specs[i]);
+                            entry.done = done(&self.dir, &self.specs[i], missing);
+                            if missing.is_none() {
                                 entry.state = State::Ready;
-                                entry.done = self.specs[i].size;
                                 entry.error = None;
                             } else {
-                                entry.done = length(&self.file(i, "fna.gz.part"));
                                 entry.error = Some(ELSEWHERE.into());
                             }
                         }
@@ -443,21 +565,26 @@ impl Shared {
             }
             // The other window may have finished it, or have been told to stop.
             let entry = &mut entries[index];
-            if self.file(index, "pdg").is_file() {
+            let Some(part) = missing(&self.dir, &self.specs[index]) else {
                 entry.state = State::Ready;
                 entry.done = self.specs[index].size;
                 continue;
-            }
+            };
             if self.file(index, "stopped").exists() {
                 entry.state = State::Stopped;
                 continue;
             }
             let stop = Arc::clone(&entry.stop);
             drop(entries);
-            match self.get(index, &stop) {
+            match self.get(index, part, &stop) {
                 Ok(()) => self.update(index, &stop, |e| {
-                    e.state = State::Ready;
-                    e.done = self.specs[index].size;
+                    let next = missing(&self.dir, &self.specs[index]);
+                    e.state = if next.is_none() {
+                        State::Ready
+                    } else {
+                        State::Waiting
+                    };
+                    e.done = done(&self.dir, &self.specs[index], next);
                 }),
                 Err(Halt::Failed(message)) => self.update(index, &stop, |e| {
                     e.state = State::Failed;
@@ -469,20 +596,25 @@ impl Shared {
     }
 
     /// Downloads and converts, with one fresh start if the file is damaged.
-    fn get(&self, index: usize, stop: &Arc<AtomicBool>) -> Result<(), Halt> {
-        let part = self.file(index, "fna.gz.part");
+    fn get(&self, index: usize, which: Part, stop: &Arc<AtomicBool>) -> Result<(), Halt> {
+        let part = self.file(index, &which.extension("fna.gz.part"));
+        let checksum = source(&self.specs[index], which).2;
+        let open = match which {
+            Part::Genome => Genome::open,
+            Part::Transcripts => Genome::open_transcripts,
+        };
         let mut again = true;
         loop {
-            self.download(index, stop)?;
+            self.download(index, which, stop)?;
             self.update(index, stop, |e| e.state = State::Preparing);
-            match Genome::open(&part, Some(stop)) {
-                Ok(genome) if genome.checksum() == self.specs[index].checksum => {
-                    let tmp = self.file(index, "pdg.tmp");
+            match open(&part, Some(stop)) {
+                Ok(genome) if genome.checksum() == checksum => {
+                    let tmp = self.file(index, &which.extension("pdg.tmp"));
                     let mut out = File::create(&tmp).map_err(local)?;
                     genome.write_packed(&mut out).map_err(local)?;
                     drop(genome); // over a gigabyte for the human one
                     out.sync_all().map_err(local)?;
-                    fs::rename(&tmp, self.file(index, "pdg")).map_err(local)?;
+                    fs::rename(&tmp, self.file(index, &which.extension("pdg"))).map_err(local)?;
                     let _ = fs::remove_file(&part);
                     return Ok(());
                 }
@@ -499,9 +631,9 @@ impl Shared {
     }
 
     /// Completes the part file, resuming and retrying.
-    fn download(&self, index: usize, stop: &Arc<AtomicBool>) -> Result<(), Halt> {
-        let part = self.file(index, "fna.gz.part");
-        let size = self.specs[index].size;
+    fn download(&self, index: usize, which: Part, stop: &Arc<AtomicBool>) -> Result<(), Halt> {
+        let part = self.file(index, &which.extension("fna.gz.part"));
+        let size = source(&self.specs[index], which).1;
         let mut config = Agent::config_builder()
             .http_status_as_error(false)
             .timeout_connect(Some(self.options.connect))
@@ -533,7 +665,7 @@ impl Shared {
                 e.state = State::Downloading;
                 e.done = have;
             });
-            let reason = match self.attempt(&agent, index, have, stop) {
+            let reason = match self.attempt(&agent, index, which, have, stop) {
                 Ok(()) => "The download was cut short.".to_owned(),
                 Err(Halt::Failed(reason)) => reason,
                 Err(Halt::Stopped) => return Err(Halt::Stopped),
@@ -566,13 +698,14 @@ impl Shared {
         &self,
         agent: &Agent,
         index: usize,
+        which: Part,
         have: u64,
         stop: &Arc<AtomicBool>,
     ) -> Result<(), Halt> {
-        let part = self.file(index, "fna.gz.part");
-        let size = self.specs[index].size;
+        let part = self.file(index, &which.extension("fna.gz.part"));
+        let (url, size, _) = source(&self.specs[index], which);
         let failed = |reason: &str| Halt::Failed(reason.to_owned());
-        let messages = request(agent.clone(), self.specs[index].url.clone(), have);
+        let messages = request(agent.clone(), url.to_owned(), have);
         let Message::Head {
             status,
             from,

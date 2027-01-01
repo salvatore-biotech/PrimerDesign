@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::{
     Chemistry, DEFAULT_MAX_LIBRARY_SCORE, DesignArgs, DnaSequence, Genome, InputFormat, Mask,
     Masker, MisprimingLibrary, OutputFormat, PrimerError, Result, SeqTarget, check, chemistry,
-    config, library, masker, read_all, reference, settle_gc_optimum, write_error,
+    config, database, library, masker, read_all, settle_gc_optimum, write_error,
 };
 use crate::{boulder, exit, exit_code, fasta};
 
@@ -291,6 +291,7 @@ fn one(
     if let Some(mismatches) = args.max_mismatches {
         settings.site_search.max_mismatches = mismatches;
     }
+    settings.site_search.blast = !args.no_blast;
     if let Some(size) = args.max_off_target_size {
         settings.max_off_target_size = size;
     }
@@ -504,11 +505,11 @@ pub(super) fn run(args: &DesignArgs, cancel: &AtomicBool, out: &mut dyn Write) -
             (Some(a), Some(b)) => Some(masker(a, b)?),
             _ => None,
         },
-        reference: args
-            .reference
-            .as_deref()
-            .map(|path| reference(path, cancel))
-            .transpose()?,
+        reference: database(
+            args.reference.as_deref(),
+            args.transcripts.as_deref(),
+            cancel,
+        )?,
         library: args
             .mispriming_library
             .as_deref()

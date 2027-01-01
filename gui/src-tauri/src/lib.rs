@@ -162,6 +162,8 @@ pub struct DesignResponse {
     /// Primers and pairs dropped because they amplify elsewhere in the
     /// reference genome; `None` without one.
     pub dropped: Option<[u64; 2]>,
+    /// Whether the reference held transcripts too.
+    pub transcripts: bool,
     /// Rejection counts: forward, reverse, pairs.
     pub explain: [String; 3],
 }
@@ -369,23 +371,34 @@ pub fn design(
         ..Sites::default()
     };
     let mut result = designer.design(&target, sites, Some(cancel))?;
-    // Genes with many pseudogenes may have no pair that passes the full check.
-    let strict = settings.site_search.max_mismatches;
-    let dropped = result.pair_stats.off_target + result.pair_stats.unspecific_primers > 0;
-    let relaxed = genome.is_some() && result.pairs.is_empty() && dropped;
-    if relaxed {
+    // Genes with many pseudogenes may have no pair that passes the full check:
+    // the Primer-BLAST criterion is given up first, then one mismatch.
+    let max = settings.site_search.max_mismatches;
+    let mut relaxed = None;
+    for (max_mismatches, kept) in [
+        (max, format!("with up to {max} mismatches per primer")),
+        (
+            max - 1,
+            format!("with up to {} mismatches per primer only", max - 1),
+        ),
+    ] {
+        let dropped = result.pair_stats.off_target + result.pair_stats.unspecific_primers > 0;
+        if genome.is_none() || !result.pairs.is_empty() || !dropped {
+            break;
+        }
         let mut settings = settings.clone();
-        settings.site_search.max_mismatches = strict - 1;
+        settings.site_search.max_mismatches = max_mismatches;
+        settings.site_search.blast = false;
         let designer = Designer::new(&config, &request.conditions.chemistry(), &settings)?;
         result = designer.design(&target, sites, Some(cancel))?;
+        relaxed = Some(kept);
     }
     let p = result.pair_stats;
     let mut warnings: Vec<String> = result.warnings.iter().map(warning).collect();
-    if relaxed && !result.pairs.is_empty() {
+    if let Some(kept) = relaxed.filter(|_| !result.pairs.is_empty()) {
         warnings.push(format!(
-            "No pair is unique with up to {strict} mismatches per primer: these are unique with \
-             up to {} only. Check them before use.",
-            strict - 1
+            "No pair passes the full check: these are unique {kept}. Primer-BLAST may show \
+             other products."
         ));
     }
     if !result.selection_optimal {
@@ -412,6 +425,7 @@ pub fn design(
         template,
         warnings,
         dropped: genome.map(|_| [p.unspecific_primers, p.off_target]),
+        transcripts: genome.is_some_and(Genome::has_transcripts),
         explain: [
             explain(&result.left_stats),
             explain(&result.right_stats),

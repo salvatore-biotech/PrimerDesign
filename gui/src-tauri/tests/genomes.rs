@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use primerdesign_gui::genomes::{GenomeStatus, Options, Spec, State, Store, built_ins};
+use primerdesign_gui::genomes::{GenomeStatus, Options, Source, Spec, State, Store, built_ins};
 use primerdesign_masker::Genome;
 
 #[derive(Clone, Copy)]
@@ -100,6 +100,7 @@ fn spec(url: &str, body: &[u8]) -> Spec {
         url: url.into(),
         size: body.len() as u64,
         checksum: genome.checksum(),
+        transcripts: None,
     }
 }
 
@@ -313,6 +314,48 @@ fn from_ncbi(id: &str) {
         loading.elapsed(),
         std::fs::metadata(path).unwrap().len()
     );
+    if let Some(found) = store.transcripts(id) {
+        let path = found.unwrap();
+        let loading = Instant::now();
+        Genome::open_transcripts(&path, None).unwrap();
+        println!(
+            "transcripts: load {:?}, file {} bytes",
+            loading.elapsed(),
+            std::fs::metadata(path).unwrap().len()
+        );
+    }
+}
+
+/// The transcripts alone, as an existing installation gets them.
+#[test]
+#[ignore = "downloads 136 MB from NCBI"]
+fn human_transcripts_from_ncbi() {
+    let dir = Dir::new("ncbi-rna");
+    let specs: Vec<Spec> = built_ins()
+        .into_iter()
+        .filter(|s| s.id == "human")
+        .collect();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(dir.0.join("human.pdg"), "not read").unwrap();
+    let since = Instant::now();
+    let store = Store::with(dir.0.clone(), specs, Options::default());
+    wait(&store, 3600, |s| {
+        matches!(s.state, State::Preparing) || finished(s)
+    });
+    println!("download {:?}", since.elapsed());
+    let converting = Instant::now();
+    let status = wait(&store, 600, finished);
+    println!("conversion {:?}", converting.elapsed());
+    assert_eq!(status.state, State::Ready, "{status:?}");
+    let path = store.transcripts("human").unwrap().unwrap();
+    let loading = Instant::now();
+    let genome = Genome::open_transcripts(&path, None).unwrap();
+    println!(
+        "load {:?}, checksum {:#x}, file {} bytes",
+        loading.elapsed(),
+        genome.checksum(),
+        std::fs::metadata(path).unwrap().len()
+    );
 }
 
 #[test]
@@ -325,4 +368,52 @@ fn ecoli_from_ncbi() {
 #[ignore = "downloads 873 MB from NCBI"]
 fn human_from_ncbi() {
     from_ncbi("human");
+}
+
+const RNA: &str = ">NM_1.1 Homo sapiens a (AAA), mRNA\nACGGTTAACCGGATCGACGTGCATGCAAGT\n";
+
+#[test]
+fn transcripts_follow_the_genome_which_works_without_them() {
+    let (body, rna) = (gzip(FASTA), gzip(RNA));
+    let server = serve(body.clone(), Serve::Whole);
+    let dir = Dir::new("rna");
+    // Installed before there were transcripts.
+    let mut spec = spec(&server.url, &body);
+    check_ready(&dir, &dir.store(spec.clone()));
+
+    let stalled = serve(rna.clone(), Serve::Stall);
+    let wanted = Genome::read_transcripts(RNA.repeat(200).as_bytes(), None).unwrap();
+    spec.transcripts = Some(Source {
+        url: stalled.url,
+        size: rna.len() as u64,
+        checksum: wanted.checksum(),
+    });
+    let store = dir.store(spec.clone());
+    let half = rna.len() as u64 / 2;
+    let status = wait(&store, 20, |s| s.done == half);
+    assert!(status.transcripts);
+    assert_eq!(status.total, rna.len() as u64);
+    assert!(store.path("test").is_ok());
+    let why = store.transcripts("test").unwrap().unwrap_err();
+    assert!(why.contains("still downloading"), "{why}");
+    store.stop("test");
+    assert!(store.path("test").is_ok());
+    drop(store);
+
+    let rna_server = serve(rna.clone(), Serve::Whole);
+    spec.transcripts.as_mut().unwrap().url = rna_server.url;
+    let store = dir.store(spec);
+    assert_eq!(store.status()[0].state, State::Stopped);
+    store.start("test");
+    assert_eq!(wait(&store, 20, finished).state, State::Ready);
+    assert!(!store.status()[0].transcripts);
+    let path = store.transcripts("test").unwrap().unwrap();
+    assert!(Genome::open_transcripts(&path, None).unwrap() == wanted);
+    // Only the transcripts were asked for, and resumed.
+    assert_eq!(server.seen.lock().unwrap().len(), 1);
+    assert_eq!(*rna_server.seen.lock().unwrap(), [Some(half)]);
+
+    store.discard_transcripts("test");
+    assert_eq!(wait(&store, 20, finished).state, State::Ready);
+    assert_eq!(rna_server.seen.lock().unwrap().len(), 2);
 }

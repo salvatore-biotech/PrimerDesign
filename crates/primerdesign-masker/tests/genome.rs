@@ -85,14 +85,16 @@ fn primer(rng: &mut Rng, contigs: &[Vec<u8>], len: usize) -> Vec<Base> {
     out
 }
 
-fn naive(contigs: &[Vec<u8>], primer: &[Base], max: u8) -> Vec<Site> {
+/// `blast` adds the sites with up to 5 mismatches and an exact run of 7: in
+/// sequences this short no other BLAST condition can fail.
+fn naive(contigs: &[Vec<u8>], primer: &[Base], max: u8, blast: bool) -> Vec<Site> {
     let mut out = Vec::new();
     let mut offset = 0;
     let len = primer.len();
     for c in contigs {
         for (at, window) in c.windows(len).enumerate() {
             for strand in [Strand::Plus, Strand::Minus] {
-                let (mut all, mut end) = (0, 0);
+                let (mut all, mut end, mut run, mut longest) = (0, 0, 0, 0);
                 for from_end in 0..len {
                     let wanted = primer[len - 1 - from_end];
                     let same = match strand {
@@ -103,8 +105,10 @@ fn naive(contigs: &[Vec<u8>], primer: &[Base], max: u8) -> Vec<Site> {
                         all += 1;
                         end += u8::from(from_end < 5);
                     }
+                    run = if same { run + 1 } else { 0 };
+                    longest = longest.max(run);
                 }
-                if all <= max && end <= 1 {
+                if (all <= max || (blast && all <= 5 && longest >= 7)) && end <= 1 {
                     out.push(Site {
                         start: (offset + at) as u64,
                         strand,
@@ -146,6 +150,7 @@ fn naive_amplicons(
                             end,
                             mismatches: p.mismatches + m.mismatches,
                             perfect: p.mismatches + m.mismatches == 0,
+                            gene: None,
                         });
                     }
                 }
@@ -159,7 +164,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(150))]
 
     #[test]
-    fn matches_the_naive_search(seed in any::<u64>(), max in 0u8..=5) {
+    fn matches_the_naive_search(seed in any::<u64>(), max in 0u8..=5, blast in any::<bool>()) {
         let mut rng = Rng(seed);
         let contigs = contigs(&mut rng);
         let text = fasta(&contigs, 1 + rng.below(200), ["\n", "\r\n"][rng.below(2)]);
@@ -170,10 +175,10 @@ proptest! {
             .iter()
             .map(|&len| primer(&mut rng, &contigs, len))
             .collect();
-        let search = SiteSearch { max_mismatches: max, ..SiteSearch::default() };
+        let search = SiteSearch { max_mismatches: max, blast, ..SiteSearch::default() };
         let found = genome.sites(&primers, &search, None).unwrap();
         for (p, sites) in primers.iter().zip(&found) {
-            prop_assert_eq!(sites.as_ref().unwrap(), &naive(&contigs, p, max));
+            prop_assert_eq!(sites.as_ref().unwrap(), &naive(&contigs, p, max, blast));
         }
         // The 6-mer has many sites: a good load for the products.
         let a = found[0].as_deref().unwrap();
@@ -203,6 +208,7 @@ fn large_genomes_and_thread_counts_agree() {
     ];
     let search = SiteSearch {
         max_mismatches: 3,
+        blast: false,
         ..SiteSearch::default()
     };
     let one = rayon::ThreadPoolBuilder::new()
@@ -215,7 +221,8 @@ fn large_genomes_and_thread_counts_agree() {
         one.install(|| genome.sites(&primers, &search, None))
             .unwrap()
     );
-    assert_eq!(found[1].as_ref().unwrap(), &naive(&contigs, &primers[1], 3));
+    let want = naive(&contigs, &primers[1], 3, false);
+    assert_eq!(found[1].as_ref().unwrap(), &want);
     let few = SiteSearch {
         max_sites: found[1].as_ref().unwrap().len() - 1,
         ..search
@@ -363,7 +370,13 @@ fn a_search_by_parts_finds_the_same_sites() {
     // Long enough for every part, with diverged copies throughout.
     let parts: Vec<Vec<u8>> = (0..100).map(|_| copy(&unit)).collect();
     let text = fasta(&[parts.concat()], 70, "\n");
-    let genome = Genome::read(text.as_bytes(), None).unwrap();
+    let mut genome = Genome::read(text.as_bytes(), None).unwrap();
+    let mut records = String::new();
+    for i in 0..5 {
+        let copy = String::from_utf8(copy(&unit)).unwrap();
+        records += &format!(">NM_{i} x (G{i}), mRNA\n{copy}\n");
+    }
+    genome.append(Genome::read_transcripts(records.as_bytes(), None).unwrap());
     let primers: Vec<Vec<Base>> = (0..4)
         .map(|i| {
             unit[i * 500..i * 500 + 20]
@@ -397,5 +410,69 @@ fn a_search_by_parts_finds_the_same_sites() {
             assert!(one.is_complete());
             assert_eq!(one.sites(), sites.as_deref());
         }
+    }
+}
+
+fn transcripts(records: &[(&str, &[u8])]) -> Genome {
+    let mut text = String::new();
+    for (header, s) in records {
+        text += &format!(">{header}\n{}\n", std::str::from_utf8(s).unwrap());
+    }
+    let reader = BufReader::with_capacity(5, text.as_bytes());
+    Genome::read_transcripts(reader, None).unwrap()
+}
+
+#[test]
+fn transcripts_keep_their_genes() {
+    let mut rng = Rng(3);
+    let unit: Vec<u8> = (0..200).map(|_| b"ACGT"[rng.below(4)]).collect();
+    let headers = [
+        "NM_1 Homo sapiens galactosamine (N-acetyl)-6-sulfatase (GALNS), transcript variant 1, mRNA",
+        "NM_2 Homo sapiens galactosamine (GALNS), transcript variant 2, mRNA; nuclear gene",
+        "NM_3 Homo sapiens CD36 molecule (CD36 blood group) (CD36), mRNA",
+        "NM_4 a sequence without a symbol",
+        "NM_5 a sequence without a symbol",
+    ];
+    let records: Vec<(&str, &[u8])> = headers.iter().map(|&h| (h, &unit[..])).collect();
+    let tx = transcripts(&records);
+    assert!(tx.has_transcripts());
+    let primers = vec![
+        unit[..20].iter().map(|&b| base(b)).collect::<Vec<_>>(),
+        (unit[180..].iter().rev().map(|&b| base(b).complement())).collect(),
+    ];
+    let genes = |genome: &Genome| -> Vec<Option<u32>> {
+        let sites = genome
+            .sites(&primers, &SiteSearch::default(), None)
+            .unwrap();
+        let (a, b) = (sites[0].as_ref().unwrap(), sites[1].as_ref().unwrap());
+        let found = genome.amplicons(20, a, 20, b, 200, 100);
+        found.into_iter().map(|p| p.gene).collect()
+    };
+    let got = genes(&tx);
+    assert_eq!(got.len(), 5);
+    assert!(got.iter().all(Option::is_some));
+    assert_eq!(got[0], got[1]);
+    assert!(got[1] != got[2] && got[2] != got[3] && got[3] != got[4]);
+    // Appended after a chromosome of any length, and through a packed file.
+    for len in [1, 63, 64, 1023, 1024, 5000] {
+        let chromosome: Vec<u8> = (0..len).map(|_| b"ACGT"[rng.below(4)]).collect();
+        let text = fasta(&[chromosome.clone(), unit.clone()], 70, "\n");
+        let mut both = Genome::read(text.as_bytes(), None).unwrap();
+        let alone = packed(&both);
+        assert!(alone.starts_with(b"PDGENOM1"));
+        both.append(tx.clone());
+        let mut expected = vec![None];
+        expected.extend(&got);
+        assert_eq!(genes(&both), expected);
+        let sites = both.sites(&primers, &SiteSearch::default(), None).unwrap();
+        let mut all = vec![chromosome, unit.clone()];
+        all.extend(records.iter().map(|r| r.1.to_vec()));
+        for (p, sites) in primers.iter().zip(sites) {
+            assert_eq!(sites.unwrap(), naive(&all, p, 4, true), "{len}");
+        }
+        let bytes = packed(&both);
+        assert!(bytes.starts_with(b"PDGENOM2"));
+        assert!(reopen("genes", &bytes).unwrap() == both);
+        assert!(reopen("genes-cut", &bytes[..bytes.len() - 8]).is_err());
     }
 }

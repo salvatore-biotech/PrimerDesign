@@ -1,7 +1,7 @@
 [package]
 name = "primerdesign-gui"
 description = "PrimerDesign desktop application (Tauri v2)"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"

@@ -120,12 +120,12 @@ async function design(event) {
 }
 
 // What the genome check did: the same pairs as without it are often right.
-function checked({ dropped: [primers, pairs], pairs: found }) {
+function checked({ dropped: [primers, pairs], pairs: found, transcripts }) {
   const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
   const out = [primers && count(primers, "primer"), pairs && count(pairs, "pair")].filter(Boolean);
   const result = out.length ? `dropped ${out.join(" and ")} that amplify elsewhere`
     : found.length ? "nothing to drop, these pairs amplify nothing else" : "nothing dropped";
-  return `Checked against ${run.reference}: ${result}.`;
+  return `Checked against ${run.reference}${transcripts ? " genome and transcripts" : ""}: ${result}.`;
 }
 
 function show() {
@@ -186,7 +186,8 @@ function sheetHead() {
     lines.push(`Mispriming library: ${run.library.name}, maximum score ${run.library.max_score}`);
   }
   if (run.reference) {
-    lines.push(`Specificity checked against ${run.reference}`);
+    const what = run.response.transcripts ? " genome and transcripts" : "";
+    lines.push(`Specificity checked against ${run.reference}${what}`);
   }
   $("sheet-head").replaceChildren(...lines.map((line) => el("div", line)));
 }
@@ -474,6 +475,8 @@ $("reference-pick").addEventListener("click", async () => {
 
 // The built-in genomes: one line while one is on its way or has failed.
 const WHAT = { human: "human genome", ecoli: "E. coli genome" };
+// A genome with its sequences on disk may still lack its transcripts.
+const what = (g) => (g.transcripts ? "human transcripts" : WHAT[g.id]);
 let polling = null;
 
 function size(bytes) {
@@ -495,15 +498,15 @@ function showGenomes(list) {
   let text = "", action = null;
   if (shown?.state === "downloading") {
     const percent = Math.floor((100 * shown.done) / shown.total);
-    text = `Downloading the ${WHAT[shown.id]}: ${percent}% of ${size(shown.total)}`;
+    text = `Downloading the ${what(shown)}: ${percent}% of ${size(shown.total)}`;
     action = ["Stop", "genome_stop"];
   } else if (shown?.state === "preparing") {
-    text = `Preparing the ${WHAT[shown.id]}…`;
+    text = `Preparing the ${what(shown)}…`;
   } else if (shown?.state === "failed") {
-    text = `The ${WHAT[shown.id]} was not downloaded. ${shown.error}`;
+    text = `The ${what(shown)} ${shown.transcripts ? "were" : "was"} not downloaded. ${shown.error}`;
     action = ["Retry", "genome_start"];
   } else if (shown) {
-    text = `${shown.error}: the ${WHAT[shown.id]}.`;
+    text = `${shown.error}: the ${what(shown)}.`;
   }
   const line = $("download");
   // Rebuilt only on change, so that a click is never lost.
@@ -513,11 +516,11 @@ function showGenomes(list) {
     line.hidden = !shown;
   }
   const stopped = list.filter((g) => g.state === "stopped");
-  const ids = stopped.map((g) => g.id).join();
+  const ids = stopped.map(what).join();
   if ($("genomes-stopped").dataset.shown !== ids) {
     $("genomes-stopped").dataset.shown = ids;
     $("genomes-stopped").replaceChildren(...stopped.map((g) => {
-      const name = WHAT[g.id][0].toUpperCase() + WHAT[g.id].slice(1);
+      const name = what(g)[0].toUpperCase() + what(g).slice(1);
       const row = el("p", `${name} not downloaded `);
       row.append(linkButton("Download", "genome_start", g.id));
       return row;

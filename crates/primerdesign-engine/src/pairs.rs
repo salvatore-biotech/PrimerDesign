@@ -72,8 +72,9 @@ const GENOME_SIFTED_BATCH: usize = 2048;
 /// Places with unintended products remembered: enough for the pseudogenes of a
 /// gene, and scanned in well under a millisecond per primer.
 const MAX_HOTSPOTS: usize = 512;
-/// Products looked for with one pair.
-const MAX_PRODUCTS: usize = 64;
+/// Products looked for with one pair; as many rule it out. Room for those in
+/// every splice variant of a gene.
+const MAX_PRODUCTS: usize = 4096;
 /// Forward primers ranked between two tests of the bound.
 const CHUNK: usize = 512;
 
@@ -88,8 +89,9 @@ pub struct Sites<'a> {
     pub specificity: Option<&'a dyn SpecificityChecker>,
     /// Sequences that primers and probes must not resemble.
     pub library: Option<&'a MisprimingLibrary>,
-    /// Reference in which a pair must amplify nothing unintended. Primers
-    /// must then be 6 to 64 nt long.
+    /// Reference in which a pair must amplify nothing unintended: a genome,
+    /// transcripts ([`Genome::read_transcripts`]) or both. Primers must then
+    /// be 6 to 64 nt long.
     pub genome: Option<&'a Genome>,
 }
 
@@ -114,8 +116,8 @@ pub struct PrimerPair {
     pub penalty: f64,
     /// Probe inside the amplicon, if one was asked for.
     pub probe: Option<Probe>,
-    /// Whether the reference genome holds the intended amplicon, both primers
-    /// matching exactly; `None` without a reference.
+    /// Whether the reference genome or a transcript holds the intended
+    /// amplicon, both primers matching exactly; `None` without a reference.
     pub in_reference: Option<bool>,
 }
 
@@ -304,14 +306,35 @@ impl Annotations {
     }
 }
 
-/// Whether `products` hold the intended amplicon, or `None` if they hold
-/// anything else. One exact product is taken for the intended one.
-fn intended(products: &[Amplicon]) -> Option<bool> {
-    match products {
-        [] => Some(false),
-        [only] if only.perfect => Some(true),
-        _ => None,
-    }
+/// Whether `products` of a pair, intended to be `size` long, rule it out. On
+/// the chromosomes there may be one exact product at most. Transcripts may hold
+/// any number of one gene's, if one of them is exact and `size` long. Both are
+/// certain however many more there are, but for the last condition, which only
+/// counts once `complete`: every product in the transcripts is listed.
+fn ruled_out(products: &[Amplicon], size: usize, complete: bool) -> bool {
+    let mut chromosomal = products.iter().filter(|p| p.gene.is_none());
+    let one_exact = chromosomal.next().is_none_or(|p| p.perfect) && chromosomal.next().is_none();
+    let mut transcribed = products.iter().filter(|p| p.gene.is_some()).peekable();
+    let Some(gene) = transcribed.peek().map(|p| p.gene) else {
+        return !one_exact || products.len() >= MAX_PRODUCTS;
+    };
+    let intended = |p: &Amplicon| p.perfect && p.end - p.start == size as u64;
+    !one_exact
+        || products.len() >= MAX_PRODUCTS
+        || transcribed.clone().any(|p| p.gene != gene)
+        || (complete && !transcribed.any(intended))
+}
+
+/// Whether the complete list of `products` holds the intended amplicon, `size`
+/// long, or `None` if the pair is ruled out.
+fn intended(products: &[Amplicon], size: usize) -> Option<bool> {
+    (!ruled_out(products, size, true)).then_some(!products.is_empty())
+}
+
+/// Adds `products` to the `places` remembered, as far as there is room.
+fn remember(places: &mut Vec<Amplicon>, products: Vec<Amplicon>) {
+    let room = MAX_HOTSPOTS.saturating_sub(places.len());
+    places.extend(products.into_iter().take(room));
 }
 
 /// Which primers are specific, by sequence identifier: left and right.
@@ -1065,10 +1088,9 @@ impl Run<'_> {
                 }
                 let [a, b] = both.map(|i| progress[i].sites().unwrap_or_default());
                 let products = self.products(genome, item, a, b);
-                if intended(&products).is_none() {
-                    if places.len() < MAX_HOTSPOTS {
-                        places.extend(products);
-                    }
+                let complete = both.iter().all(|&i| progress[i].has_all_transcript_sites());
+                if ruled_out(&products, self.size(item), complete) {
+                    remember(places, products);
                     failing.insert((item.left, item.right));
                     return false;
                 }
@@ -1094,11 +1116,20 @@ impl Run<'_> {
             .collect();
         let sites = hotspots.sites(&primers, &self.designer.settings.site_search, self.cancel)?;
         let failing = pairs.iter().zip(sites.chunks_exact(2)).filter(|(p, s)| {
-            s[0].as_ref()
-                .zip(s[1].as_ref())
-                .is_none_or(|(a, b)| intended(&self.products(hotspots, **p, a, b)).is_none())
+            s[0].as_ref().zip(s[1].as_ref()).is_none_or(|(a, b)| {
+                let products = self.products(hotspots, **p, a, b);
+                // Hotspots are not all the transcripts.
+                ruled_out(&products, self.size(**p), false)
+            })
         });
         Ok(failing.map(|(p, _)| (p.left, p.right)).collect())
+    }
+
+    /// Length of the amplicon of `item` on the template.
+    fn size(&self, item: Ranked) -> usize {
+        let left = self.lefts[item.left as usize].start as usize;
+        let right = self.rights[item.right as usize].range().end;
+        right.saturating_sub(left)
     }
 
     /// What the pair `item` amplifies in `genome` from the sites `a` and `b`.
@@ -1106,8 +1137,7 @@ impl Run<'_> {
         let left = self.lefts[item.left as usize].range();
         let right = self.rights[item.right as usize].range();
         // The intended product may be longer than the limit for the others.
-        let max =
-            (self.designer.settings.max_off_target_size).max(right.end.saturating_sub(left.start));
+        let max = (self.designer.settings.max_off_target_size).max(self.size(item));
         genome.amplicons(left.len(), a, right.len(), b, max, MAX_PRODUCTS)
     }
 
@@ -1126,9 +1156,9 @@ impl Run<'_> {
         let a = found[0].get(&left).filter(complete)?.sites()?;
         let b = found[1].get(&right).filter(complete)?.sites()?;
         let products = self.products(genome, item, a, b);
-        let verdict = intended(&products);
-        if verdict.is_none() && places.len() < MAX_HOTSPOTS {
-            places.extend(products);
+        let verdict = intended(&products, self.size(item));
+        if verdict.is_none() {
+            remember(places, products);
         }
         verdict
     }

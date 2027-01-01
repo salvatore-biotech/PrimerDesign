@@ -154,3 +154,36 @@ fn a_foreign_template_is_reported_absent() {
     assert!(got.pairs.iter().all(|p| p.in_reference == Some(false)));
     assert_eq!(keys(&got), keys(&design(&template, &g, true)));
 }
+
+fn transcripts(records: &[(&str, &str)]) -> Genome {
+    let mut text = String::new();
+    for (gene, s) in records {
+        text += &format!(">NM x ({gene}), mRNA\n{s}\n");
+    }
+    Genome::read_transcripts(text.as_bytes(), None).unwrap()
+}
+
+#[test]
+fn splice_variants_are_allowed_and_other_genes_are_not() {
+    let template = random_dna(600, 1);
+    // A variant with an extra exon in the middle.
+    let variant = [&template[..300], &random_dna(90, 5), &template[300..]].concat();
+    let variants = transcripts(&[("A", &template), ("A", &variant)]);
+    let got = design(&template, &variants, false);
+    assert_eq!(got.pairs.len(), 5);
+    assert!(got.pairs.iter().all(|p| p.in_reference == Some(true)));
+    // The same with the chromosomes, which must hold one product at most.
+    let (mut both, _) = genome(&[&random_dna(50_000, 2), &template]);
+    both.append(variants);
+    assert_eq!(keys(&design(&template, &both, false)), keys(&got));
+    // The same copy in another gene rules everything out.
+    let other = transcripts(&[("A", &template), ("B", &template)]);
+    assert!(design(&template, &other, false).pairs.is_empty());
+    // A variant is not enough without one of the intended size: only the pairs
+    // on one side of the extra exon remain.
+    let skipped = transcripts(&[("A", &variant)]);
+    for pair in design(&template, &skipped, false).pairs {
+        let inside = pair.right.start < 300 || pair.left.start >= 300;
+        assert!(inside, "{pair:?}");
+    }
+}

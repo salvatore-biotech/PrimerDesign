@@ -1,6 +1,8 @@
 //! Bit-parallel search of primer binding sites and amplicons in a whole
-//! genome, without an index (pair specificity as in Ye et al. 2012).
+//! genome, without an index (pair specificity as in Ye et al. 2012), and in
+//! its transcripts.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -23,6 +25,14 @@ const MAX_BASES: u64 = 1 << 36;
 const W: usize = 16;
 /// First bytes of a packed genome file.
 const MAGIC: [u8; 8] = *b"PDGENOM1";
+/// The same for a file that also holds the gene of each sequence.
+const MAGIC_GENES: [u8; 8] = *b"PDGENOM2";
+/// Gene of a sequence that is not a transcript.
+const NO_GENE: u32 = u32::MAX;
+/// Parts in which the transcripts are searched, before the genome.
+const TRANSCRIPT_PARTS: usize = 3;
+/// Shortest exact run that BLAST can start from (Primer-BLAST's word size).
+const WORD: u32 = 7;
 /// Bytes converted at once when a packed file is read or written.
 const CHUNK: usize = 1 << 20;
 /// Blocks of `W` words in one parallel task (32 Ki words).
@@ -43,6 +53,11 @@ pub struct Genome {
     /// First position of each sequence.
     contigs: Vec<usize>,
     len: usize,
+    /// Gene of each sequence, `NO_GENE` for a chromosome; empty without
+    /// transcripts.
+    genes: Vec<u32>,
+    /// Smallest BLAST score reported in the chromosomes and the transcripts.
+    scores: [u32; 2],
 }
 
 /// A place where a primer binds.
@@ -63,6 +78,10 @@ pub struct SiteSearch {
     pub max_mismatches: u8,
     /// A primer with more sites than this is reported as unspecific.
     pub max_sites: usize,
+    /// Also counts the sites with 5 mismatches that Primer-BLAST reports:
+    /// an exact run of 7 bases and a large enough ungapped local score for
+    /// the size of the chromosomes, or of the transcripts.
+    pub blast: bool,
 }
 
 impl Default for SiteSearch {
@@ -70,6 +89,7 @@ impl Default for SiteSearch {
         Self {
             max_mismatches: 4,
             max_sites: 65_536,
+            blast: true,
         }
     }
 }
@@ -91,8 +111,11 @@ impl SiteSearch {
 #[derive(Debug, Clone, Default)]
 pub struct Progress {
     sites: Vec<Site>,
-    /// Parts searched.
+    /// Parts searched, out of `total`; the first `transcript_parts` hold all
+    /// the transcripts.
     parts: usize,
+    total: usize,
+    transcript_parts: usize,
     /// More than `SiteSearch::max_sites` were found.
     overflowed: bool,
 }
@@ -107,7 +130,13 @@ impl Progress {
     /// Whether searching further would tell nothing more.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.overflowed || self.parts == PARTS.len()
+        self.overflowed || (self.total > 0 && self.parts == self.total)
+    }
+
+    /// Whether every site in the transcripts, if any, is among those found.
+    #[must_use]
+    pub fn has_all_transcript_sites(&self) -> bool {
+        self.is_complete() || (self.total > 0 && self.parts >= self.transcript_parts)
     }
 }
 
@@ -122,6 +151,8 @@ pub struct Amplicon {
     pub mismatches: u8,
     /// Both sites match exactly.
     pub perfect: bool,
+    /// Gene of the transcript that holds it; `None` on a chromosome.
+    pub gene: Option<u32>,
 }
 
 fn invalid(name: &'static str, reason: impl Into<String>) -> PrimerError {
@@ -191,16 +222,68 @@ impl Digest {
         self.0.into_iter().fold(0, Self::step)
     }
 
-    fn of(len: usize, contigs: &[usize], runs: &[u64], hi: &[u64], lo: &[u64]) -> u64 {
+    fn of(
+        len: usize,
+        contigs: &[usize],
+        genes: &[u32],
+        runs: &[u64],
+        hi: &[u64],
+        lo: &[u64],
+    ) -> u64 {
         let starts: Vec<u64> = contigs.iter().map(|&c| c as u64).collect();
         let mut digest = Self::new();
         digest.add(&[len as u64, starts.len() as u64, runs.len() as u64 / 2]);
         digest.add(&starts);
+        if !genes.is_empty() {
+            digest.add(&gene_words(genes));
+        }
         digest.add(runs);
         digest.add(hi);
         digest.add(lo);
         digest.finish()
     }
+}
+
+/// The genes as a packed file holds them.
+fn gene_words(genes: &[u32]) -> Vec<u64> {
+    let word = |&g: &u32| if g == NO_GENE { u64::MAX } else { g.into() };
+    genes.iter().map(word).collect()
+}
+
+/// Smallest score of an alignment that BLAST, with Primer-BLAST's word 7,
+/// rewards +1/-1 and E value 30000, reports in `bases` bases.
+fn blast_score(bases: usize) -> u32 {
+    let score = (1.02 * bases as f64 / 30_000.0).ln() / 0.99;
+    // Nothing below zero, not even for an empty database.
+    score.ceil().max(0.0) as u32
+}
+
+/// Whether BLAST finds a site of `len` bases with mismatches at the set bits
+/// of `wrong`: a word to start from, and a local score of at least `score`.
+fn blast_reports(wrong: u64, len: usize, score: u32) -> bool {
+    let (mut run, mut longest, mut sum, mut best) = (0, 0, 0u32, 0);
+    for at in 0..len {
+        if (wrong >> at) & 1 == 0 {
+            run += 1;
+            sum += 1;
+            longest = longest.max(run);
+            best = best.max(sum);
+        } else {
+            run = 0;
+            sum = sum.saturating_sub(1);
+        }
+    }
+    longest >= WORD && best >= score
+}
+
+/// The symbol in the last `(symbol),` of an NCBI RNA header.
+fn gene_symbol(header: &str) -> Option<&str> {
+    let names = header.match_indices("),").filter_map(|(end, _)| {
+        let name = &header[header[..end].rfind('(')? + 1..end];
+        let bad = |c: char| c.is_whitespace() || c == ')';
+        (!name.is_empty() && !name.contains(bad)).then_some(name)
+    });
+    names.last()
 }
 
 fn damaged(what: &str) -> PrimerError {
@@ -252,14 +335,17 @@ fn read_packed(reader: &mut impl Read, size: u64, cancel: Option<&AtomicBool>) -
     let [magic, len, contigs] = header[..] else {
         return Err(damaged("header"));
     };
-    if magic != u64::from_le_bytes(MAGIC) || len == 0 || len > MAX_BASES {
+    let with_genes = magic == u64::from_le_bytes(MAGIC_GENES);
+    if (!with_genes && magic != u64::from_le_bytes(MAGIC)) || len == 0 || len > MAX_BASES {
         return Err(damaged("header"));
     }
     let planes = len.div_ceil(64);
     // Header, run count and checksum, then the arrays.
     let fixed = 40 + 16 * planes;
     let room = size.checked_sub(fixed).ok_or_else(|| damaged("size"))?;
-    if contigs == 0 || contigs > room / 8 {
+    // Words for each sequence: its start and, in some files, its gene.
+    let each = if with_genes { 16 } else { 8 };
+    if contigs == 0 || contigs > room / each {
         return Err(damaged("sequence count"));
     }
     let len = len as usize;
@@ -271,8 +357,23 @@ fn read_packed(reader: &mut impl Read, size: u64, cancel: Option<&AtomicBool>) -
     {
         return Err(damaged("sequence starts"));
     }
+    let genes = if with_genes {
+        let words = read_words(reader, contigs as usize, contigs as usize, cancel)?;
+        words
+            .into_iter()
+            .map(|w| match w {
+                u64::MAX => Ok(NO_GENE),
+                w => u32::try_from(w)
+                    .ok()
+                    .filter(|&g| g != NO_GENE)
+                    .ok_or_else(|| damaged("gene")),
+            })
+            .collect::<Result<Vec<u32>>>()?
+    } else {
+        Vec::new()
+    };
     let count = read_words(reader, 1, 1, cancel)?[0];
-    if count.checked_mul(16) != Some(room - 8 * contigs) {
+    if count.checked_mul(16) != Some(room - each * contigs) {
         return Err(damaged("size"));
     }
     let runs = read_words(reader, 2 * count as usize, 2 * count as usize, cancel)?;
@@ -281,7 +382,7 @@ fn read_packed(reader: &mut impl Read, size: u64, cancel: Option<&AtomicBool>) -
     let mut lo = read_words(reader, planes, padded, cancel)?;
     let stored = read_words(reader, 1, 1, cancel)?[0];
     let starts: Vec<usize> = starts.into_iter().map(|s| s as usize).collect();
-    if Digest::of(len, &starts, &runs, &hi, &lo) != stored {
+    if Digest::of(len, &starts, &genes, &runs, &hi, &lo) != stored {
         return Err(damaged("checksum mismatch"));
     }
     hi.resize(padded, 0);
@@ -299,13 +400,17 @@ fn read_packed(reader: &mut impl Read, size: u64, cancel: Option<&AtomicBool>) -
         free = end + 1;
     }
     set_bits(&mut bad, len, padded * 64);
-    Ok(Genome {
+    let mut genome = Genome {
         hi,
         lo,
         bad,
         contigs: starts,
         len,
-    })
+        genes,
+        scores: [0; 2],
+    };
+    genome.set_scores();
+    Ok(genome)
 }
 
 /// Sets the bits `from..to`.
@@ -359,6 +464,10 @@ struct Builder {
     any_header: bool,
     /// A header was read and its sequence has not started.
     new_record: bool,
+    /// Genes seen so far and the last header, kept for transcripts only.
+    names: Option<HashMap<String, u32>>,
+    header: Vec<u8>,
+    next_gene: u32,
 }
 
 impl Builder {
@@ -370,6 +479,8 @@ impl Builder {
                 bad: Vec::new(),
                 contigs: Vec::new(),
                 len: 0,
+                genes: Vec::new(),
+                scores: [0; 2],
             },
             word: [0; 3],
             filled: 0,
@@ -378,6 +489,9 @@ impl Builder {
             any_header: false,
             // So that a base before any header is refused.
             new_record: true,
+            names: None,
+            header: Vec::new(),
+            next_gene: 0,
         }
     }
 
@@ -429,7 +543,12 @@ impl Builder {
         let mut rest = data;
         while let Some((&byte, tail)) = rest.split_first() {
             if self.in_header {
-                match rest.iter().position(|&b| b == b'\n') {
+                let end = rest.iter().position(|&b| b == b'\n');
+                if self.names.is_some() {
+                    self.header
+                        .extend_from_slice(&rest[..end.unwrap_or(rest.len())]);
+                }
+                match end {
                     Some(at) => {
                         self.in_header = false;
                         self.line_start = true;
@@ -456,6 +575,7 @@ impl Builder {
                 self.in_header = true;
                 self.any_header = true;
                 self.new_record = true;
+                self.header.clear();
             } else if !self.any_header {
                 return Err(invalid("reference", "text before the first '>' header"));
             } else {
@@ -476,6 +596,20 @@ impl Builder {
             self.push(BAD);
         }
         self.genome.contigs.push(self.position());
+        if let Some(names) = &mut self.names {
+            let header = String::from_utf8_lossy(&self.header);
+            // A record without a symbol is a gene of its own.
+            let next = &mut self.next_gene;
+            let mut new = || {
+                *next += 1;
+                *next - 1
+            };
+            let gene = match gene_symbol(&header) {
+                Some(name) => *names.entry(name.to_owned()).or_insert_with(new),
+                None => new(),
+            };
+            self.genome.genes.push(gene);
+        }
         self.new_record = false;
         Ok(())
     }
@@ -498,6 +632,7 @@ impl Builder {
         genome.hi.shrink_to_fit();
         genome.lo.shrink_to_fit();
         genome.bad.shrink_to_fit();
+        genome.set_scores();
         Ok(genome)
     }
 }
@@ -596,7 +731,7 @@ fn scan_fastest(
     genome: &Genome,
     seeds: &[Seed],
     range: std::ops::Range<usize>,
-    allowed: u32,
+    rule: &SiteSearch,
     report: &mut impl FnMut(usize, Site),
 ) {
     #[cfg(target_arch = "x86_64")]
@@ -607,9 +742,9 @@ fn scan_fastest(
         && is_x86_feature_detected!("popcnt")
     {
         // SAFETY: the processor has every feature that the function enables.
-        return unsafe { genome.scan_avx2(seeds, range, allowed, report) };
+        return unsafe { genome.scan_avx2(seeds, range, rule, report) };
     }
-    genome.scan(seeds, range, allowed, report);
+    genome.scan(seeds, range, rule, report);
 }
 
 /// The indices in `Table::pairs` of a 3' end.
@@ -697,8 +832,25 @@ fn bits(plane: &[u64], start: usize) -> u64 {
 impl Genome {
     /// Reads FASTA, ignoring case. IUPAC ambiguity codes, `N` and `U` never
     /// match. Setting `cancel` stops with [`PrimerError::Cancelled`].
-    pub fn read(mut reader: impl BufRead, cancel: Option<&AtomicBool>) -> Result<Self> {
+    pub fn read(reader: impl BufRead, cancel: Option<&AtomicBool>) -> Result<Self> {
+        Self::parse(Builder::new(), reader, cancel)
+    }
+
+    /// Reads NCBI RNA FASTA as [`Genome::read`] does, and takes the gene of
+    /// each record from the symbol in its header, as in
+    /// `(MMP9), transcript variant 2, mRNA`. Records without one are each a
+    /// gene of their own.
+    pub fn read_transcripts(reader: impl BufRead, cancel: Option<&AtomicBool>) -> Result<Self> {
         let mut builder = Builder::new();
+        builder.names = Some(HashMap::new());
+        Self::parse(builder, reader, cancel)
+    }
+
+    fn parse(
+        mut builder: Builder,
+        mut reader: impl BufRead,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Self> {
         loop {
             check(cancel)?;
             let chunk = match reader.fill_buf() {
@@ -727,6 +879,16 @@ impl Genome {
     /// Reads a file: FASTA, plain or gzip compressed, or one written by
     /// [`Genome::write_packed`].
     pub fn open(path: &Path, cancel: Option<&AtomicBool>) -> Result<Self> {
+        Self::open_as(path, false, cancel)
+    }
+
+    /// [`Genome::open`] for transcripts: FASTA is read as
+    /// [`Genome::read_transcripts`] does, and a packed file must hold genes.
+    pub fn open_transcripts(path: &Path, cancel: Option<&AtomicBool>) -> Result<Self> {
+        Self::open_as(path, true, cancel)
+    }
+
+    fn open_as(path: &Path, transcripts: bool, cancel: Option<&AtomicBool>) -> Result<Self> {
         let io = |source| PrimerError::Io {
             path: path.to_path_buf(),
             source,
@@ -735,13 +897,25 @@ impl Genome {
         let size = file.metadata().map_err(io)?.len();
         let mut file = BufReader::with_capacity(CHUNK, file);
         let start = file.fill_buf().map_err(io)?;
-        let read = if start.starts_with(&MAGIC) {
-            read_packed(&mut file, size, cancel)
-        } else if start.starts_with(&[0x1f, 0x8b]) {
-            let decoder = flate2::bufread::MultiGzDecoder::new(file);
-            Self::read(BufReader::with_capacity(CHUNK, decoder), cancel)
+        let fasta = if transcripts {
+            Self::read_transcripts
         } else {
-            Self::read(file, cancel)
+            Self::read
+        };
+        let read = if start.starts_with(&MAGIC) || start.starts_with(&MAGIC_GENES) {
+            read_packed(&mut file, size, cancel).and_then(|genome| {
+                if transcripts && !genome.has_transcripts() {
+                    return Err(invalid("transcripts", "a packed genome without genes"));
+                }
+                Ok(genome)
+            })
+        } else {
+            let plain: Box<dyn Read> = if start.starts_with(&[0x1f, 0x8b]) {
+                Box::new(flate2::bufread::MultiGzDecoder::new(file))
+            } else {
+                Box::new(file)
+            };
+            fasta(BufReader::with_capacity(CHUNK, plain), cancel)
         };
         read.map_err(|e| match e {
             PrimerError::Io { source, .. } => io(source),
@@ -786,7 +960,7 @@ impl Genome {
     pub fn checksum(&self) -> u64 {
         let planes = self.len.div_ceil(64);
         let (hi, lo) = (&self.hi[..planes], &self.lo[..planes]);
-        Digest::of(self.len, &self.contigs, &self.runs(), hi, lo)
+        Digest::of(self.len, &self.contigs, &self.genes, &self.runs(), hi, lo)
     }
 
     /// Writes the compact form, about a quarter of a byte per base, which
@@ -796,14 +970,16 @@ impl Genome {
         let (hi, lo) = (&self.hi[..planes], &self.lo[..planes]);
         let runs = self.runs();
         let starts: Vec<u64> = self.contigs.iter().map(|&c| c as u64).collect();
-        writer.write_all(&MAGIC)?;
+        let with_genes = !self.genes.is_empty();
+        writer.write_all(if with_genes { &MAGIC_GENES } else { &MAGIC })?;
         write_words(&mut writer, &[self.len as u64, starts.len() as u64])?;
         write_words(&mut writer, &starts)?;
+        write_words(&mut writer, &gene_words(&self.genes))?;
         write_words(&mut writer, &[runs.len() as u64 / 2])?;
         write_words(&mut writer, &runs)?;
         write_words(&mut writer, hi)?;
         write_words(&mut writer, lo)?;
-        let checksum = Digest::of(self.len, &self.contigs, &runs, hi, lo);
+        let checksum = Digest::of(self.len, &self.contigs, &self.genes, &runs, hi, lo);
         write_words(&mut writer, &[checksum])?;
         writer.flush()
     }
@@ -815,11 +991,92 @@ impl Genome {
             .saturating_sub(1)
     }
 
-    /// Whether `len` bases from `start` lie within one sequence.
-    fn inside(&self, start: usize, len: usize) -> bool {
-        let next = self.contig(start) + 1;
-        let end = self.contigs.get(next).map_or(self.len, |&s| s - 1);
-        start + len <= end
+    /// Position after the last base of the sequence `index`.
+    fn contig_end(&self, index: usize) -> usize {
+        self.contigs.get(index + 1).map_or(self.len, |&s| s - 1)
+    }
+
+    /// The sequence in which `len` bases from `start` lie, if in only one.
+    fn inside(&self, start: usize, len: usize) -> Option<usize> {
+        let index = self.contig(start);
+        (start + len <= self.contig_end(index)).then_some(index)
+    }
+
+    /// Gene of the sequence `index`, if a transcript.
+    fn gene(&self, index: usize) -> Option<u32> {
+        self.genes.get(index).copied().filter(|&g| g != NO_GENE)
+    }
+
+    /// Whether transcripts are among the sequences.
+    #[must_use]
+    pub fn has_transcripts(&self) -> bool {
+        self.genes.iter().any(|&g| g != NO_GENE)
+    }
+
+    /// Sets the BLAST thresholds from the number of valid bases.
+    fn set_scores(&mut self) {
+        let valid = |from: usize, to: usize| {
+            let mut bad = 0;
+            let mut at = from;
+            while at < to {
+                let take = (64 - at % 64).min(to - at);
+                bad += ((self.bad[at / 64] >> (at % 64)) << (64 - take)).count_ones() as usize;
+                at += take;
+            }
+            to - from - bad
+        };
+        let mut bases = [valid(0, self.len), 0];
+        for index in 0..self.genes.len() {
+            if self.gene(index).is_some() {
+                bases[1] += valid(self.contigs[index], self.contig_end(index));
+            }
+        }
+        bases[0] -= bases[1];
+        self.scores = bases.map(blast_score);
+    }
+
+    /// Adds the sequences of `other`, typically transcripts, after these.
+    /// Their genes stay distinct from those already here.
+    pub fn append(&mut self, other: Self) {
+        let offset = self.len + 1;
+        let len = offset + other.len;
+        let words = len.div_ceil(64).div_ceil(W) * W + 1;
+        let (first, shift) = (offset / 64, offset % 64);
+        // Bit by bit what is there from `offset` on is replaced by `other`.
+        let add = |plane: &mut Vec<u64>, more: Vec<u64>| {
+            plane.reserve_exact(words.saturating_sub(plane.len()));
+            plane.resize(words, 0);
+            plane[first] &= !(!0 << shift);
+            plane[first + 1..].fill(0);
+            for (at, word) in more.into_iter().enumerate() {
+                if let Some(to) = plane.get_mut(first + at) {
+                    *to |= word << shift;
+                }
+                if let Some(to) = plane.get_mut(first + at + 1) {
+                    *to |= (word >> 1) >> (63 - shift);
+                }
+            }
+        };
+        // The separator, and everything else already past the end, is invalid.
+        add(&mut self.hi, other.hi);
+        add(&mut self.lo, other.lo);
+        add(&mut self.bad, other.bad);
+        set_bits(&mut self.bad, self.len, offset);
+        set_bits(&mut self.bad, len, words * 64);
+        if !self.genes.is_empty() || !other.genes.is_empty() {
+            self.genes.resize(self.contigs.len(), NO_GENE);
+            let used = self.genes.iter().filter(|&&g| g != NO_GENE);
+            let base = used.max().map_or(0, |&g| g + 1);
+            let moved = |g: u32| if g == NO_GENE { g } else { g + base };
+            self.genes.extend(other.genes.into_iter().map(moved));
+        }
+        let starts = other.contigs.iter().map(|&c| c + offset);
+        self.contigs.extend(starts);
+        if !self.genes.is_empty() {
+            self.genes.resize(self.contigs.len(), NO_GENE);
+        }
+        self.len = len;
+        self.set_scores();
     }
 
     /// Reports the sites of `seeds` whose 3' end begins in the blocks `range`.
@@ -828,7 +1085,7 @@ impl Genome {
         &self,
         seeds: &[Seed],
         range: std::ops::Range<usize>,
-        allowed: u32,
+        rule: &SiteSearch,
         report: &mut impl FnMut(usize, Site),
     ) {
         let mut used = [0u16; 2];
@@ -839,6 +1096,9 @@ impl Genome {
         }
         let mut table = Table::EMPTY;
         let mut places = [0; W * 64 + AT_ONCE];
+        // Most mismatches of any site that may count.
+        let blast = if rule.blast { MAX_SEARCH_MISMATCHES } else { 0 };
+        let most = u32::from(rule.max_mismatches.max(blast));
         for block in range {
             let first = block * W;
             let window = |plane: &[u64]| {
@@ -867,8 +1127,8 @@ impl Genome {
                     let (hi, lo) = (bits(&self.hi, from), bits(&self.lo, from));
                     for query in &seed.queries {
                         let wrong = ((hi ^ query.hi) | (lo ^ query.lo)) & query.mask;
-                        if wrong.count_ones() <= allowed {
-                            self.confirm(seed.strand, query, place, allowed, report);
+                        if wrong.count_ones() <= most {
+                            self.confirm(seed.strand, query, place, rule, report);
                         }
                     }
                 }
@@ -888,10 +1148,10 @@ impl Genome {
         &self,
         seeds: &[Seed],
         range: std::ops::Range<usize>,
-        allowed: u32,
+        rule: &SiteSearch,
         report: &mut impl FnMut(usize, Site),
     ) {
-        self.scan(seeds, range, allowed, report);
+        self.scan(seeds, range, rule, report);
     }
 
     /// Reports `query` at the 3' end `place` if it really is a site: invalid
@@ -902,14 +1162,17 @@ impl Genome {
         strand: Strand,
         query: &Query,
         place: usize,
-        allowed: u32,
+        rule: &SiteSearch,
         report: &mut impl FnMut(usize, Site),
     ) {
         let start = match strand {
             Strand::Plus => (place + THREE_PRIME).checked_sub(query.len),
             Strand::Minus => Some(place),
         };
-        let Some(start) = start.filter(|&s| self.inside(s, query.len)) else {
+        let Some(start) = start else {
+            return;
+        };
+        let Some(contig) = self.inside(start, query.len) else {
             return;
         };
         // To the low bits, where the window read from `start` has its first.
@@ -917,8 +1180,14 @@ impl Genome {
         let wrong = (bits(&self.hi, start) ^ (query.hi >> down))
             | (bits(&self.lo, start) ^ (query.lo >> down))
             | bits(&self.bad, start);
-        let mismatches = (wrong & (query.mask >> down)).count_ones();
-        if mismatches <= allowed {
+        let wrong = wrong & (query.mask >> down);
+        let mismatches = wrong.count_ones();
+        let score = || self.scores[usize::from(self.gene(contig).is_some())];
+        if mismatches <= u32::from(rule.max_mismatches)
+            || (rule.blast
+                && mismatches <= u32::from(MAX_SEARCH_MISMATCHES)
+                && blast_reports(wrong, query.len, score()))
+        {
             let site = Site {
                 start: start as u64,
                 strand,
@@ -937,7 +1206,7 @@ impl Genome {
             .iter()
             .map(|place| {
                 let index = self.contig(place.start as usize);
-                let end = self.contigs.get(index + 1).map_or(self.len, |&s| s - 1);
+                let end = self.contig_end(index);
                 (
                     (place.start as usize)
                         .saturating_sub(margin)
@@ -956,7 +1225,11 @@ impl Genome {
         });
         let mut builder = Builder::new();
         builder.any_header = true;
+        let mut genes = Vec::new();
         for (from, to) in spans {
+            if !self.genes.is_empty() {
+                genes.push(self.genes[self.contig(from)]);
+            }
             builder.new_record = true;
             builder.start_record().ok()?;
             for at in from..to {
@@ -966,13 +1239,18 @@ impl Genome {
                 builder.push(if bit(&self.bad) == 1 { BAD } else { class });
             }
         }
-        builder.finish().ok()
+        let mut small = builder.finish().ok()?;
+        small.genes = genes;
+        // BLAST judges a site by the whole database, not by this piece of it.
+        small.scores = self.scores;
+        Some(small)
     }
 
     /// For each primer, every site on both strands with at most one mismatch
     /// among its last [`THREE_PRIME`] bases and at most
-    /// `search.max_mismatches` in all, in order of position; `None` if there
-    /// are more than `search.max_sites`.
+    /// `search.max_mismatches` in all (or 5 that BLAST reports, see
+    /// [`SiteSearch::blast`]), in order of position; `None` if there are more
+    /// than `search.max_sites`.
     pub fn sites(
         &self,
         primers: &[Vec<Base>],
@@ -1012,6 +1290,11 @@ impl Genome {
         if progress.len() != primers.len() {
             return Err(invalid("progress", "one is needed for each primer"));
         }
+        let (ranges, transcript_parts) = self.parts();
+        for one in progress.iter_mut() {
+            one.total = ranges.len();
+            one.transcript_parts = transcript_parts;
+        }
         loop {
             let wanted = wanted(progress);
             let open = |i: &usize| wanted.get(*i) == Some(&true) && !progress[*i].is_complete();
@@ -1023,16 +1306,35 @@ impl Genome {
             let group: Vec<usize> = (0..primers.len())
                 .filter(|i| open(i) && progress[*i].parts == part)
                 .collect();
-            let end = |parts: usize| match parts {
-                0 => 0,
-                _ => self.blocks() * PARTS[parts - 1] / 64,
-            };
-            let range = end(part)..end(part + 1);
+            let range = ranges[part].clone();
             self.search_blocks(primers, &group, progress, range, search, cancel)?;
             for &i in &group {
                 progress[i].parts += 1;
             }
         }
+    }
+
+    /// The ranges of blocks that [`Genome::sites_while`] searches, in order,
+    /// and how many of the first ones hold all the transcripts: what rules a
+    /// pair out is mostly found there.
+    fn parts(&self) -> (Vec<std::ops::Range<usize>>, usize) {
+        let blocks = self.blocks();
+        let first = (0..self.genes.len()).find(|&i| self.gene(i).is_some());
+        let split = first.map_or(blocks, |i| self.contigs[i] / (64 * W));
+        let mut ranges = Vec::new();
+        if first.is_some() {
+            let size = blocks - split;
+            let end = |i| split + size * i / TRANSCRIPT_PARTS;
+            ranges.extend((0..TRANSCRIPT_PARTS).map(|i| end(i)..end(i + 1)));
+        }
+        let transcripts = ranges.len();
+        let mut from = 0;
+        for part in PARTS {
+            let to = split * part / 64;
+            ranges.push(from..to);
+            from = to;
+        }
+        (ranges, transcripts)
     }
 
     /// Number of blocks of `W` words.
@@ -1057,7 +1359,6 @@ impl Genome {
             .iter()
             .map(|&i| AtomicUsize::new(progress[i].sites.len()))
             .collect();
-        let allowed = u32::from(search.max_mismatches);
         let parts: Vec<Vec<(usize, Site)>> = (0..range.len().div_ceil(TASK_BLOCKS))
             .into_par_iter()
             .map(|task| {
@@ -1065,7 +1366,7 @@ impl Genome {
                 let mut out = Vec::new();
                 let from = range.start + task * TASK_BLOCKS;
                 let blocks = from..range.end.min(from + TASK_BLOCKS);
-                scan_fastest(self, &seeds, blocks, allowed, &mut |primer, site| {
+                scan_fastest(self, &seeds, blocks, search, &mut |primer, site| {
                     // One more than allowed tells that there are too many.
                     if found[primer].fetch_add(1, Ordering::Relaxed) <= search.max_sites {
                         out.push((primer, site));
@@ -1130,11 +1431,40 @@ impl Genome {
                             end,
                             mismatches: p.mismatches.saturating_add(m.mismatches),
                             perfect: p.mismatches == 0 && m.mismatches == 0,
+                            gene: self.gene(contig),
                         });
                     }
                 }
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blast_rule() {
+        let sizes = [0, 4_600_000, 720_000_000, 3_100_000_000];
+        assert_eq!(sizes.map(blast_score), [0, 6, 11, 12]);
+        // Every pattern of mismatches of a 16-mer, against all its stretches.
+        for wrong in 0..1_u64 << 16 {
+            let stretches = (0..16).flat_map(|from| (from..16).map(move |to| from..=to));
+            let (mut run, mut best) = (0, 0);
+            for stretch in stretches {
+                let len = stretch.clone().count() as i32;
+                let bad = stretch.filter(|&i| (wrong >> i) & 1 == 1).count() as i32;
+                best = best.max(len - 2 * bad);
+                if bad == 0 {
+                    run = run.max(len);
+                }
+            }
+            for score in [0, 7, 11, 12] {
+                let want = run >= 7 && best >= score;
+                assert_eq!(blast_reports(wrong, 16, score as u32), want, "{wrong:b}");
+            }
+        }
     }
 }

@@ -194,6 +194,11 @@ Allo stesso modo, un loop di 4 che inizia e finisce con G·C o C·G ha −1,0 kc
   voluto entro 4000 bp (F-R, F-F o R-R), il criterio di Ye et al. 2012 (Primer-BLAST,
   doi 10.1186/1471-2105-13-134). Un solo amplicone con entrambi i primer esatti è
   considerato il bersaglio. Un primer con oltre 65 536 siti è scartato.
+  Oltre ai siti fino a 4 mismatch contano quelli a 5 che BLAST
+  segnala con i parametri di Primer-BLAST: 7 basi esatte di fila e punteggio locale
+  almeno S = ceil(ln(1,02·basi/30000)/0,99), ricavato da BLAST+ 2.12 senza errori su
+  circa 70 000 siti (S = 12 sul genoma umano, 11 sui trascritti). Nei trascritti sono
+  ammesse solo le varianti di un gene, una delle quali esatta e della lunghezza voluta.
   Il default di 4 mismatch è nostro (Ye et al. ne usano fino a 5): in una ricerca
   esaustiva su 3 Gb, 5 mismatch darebbero per caso migliaia di siti per primer.
 - **SADDLE:** funzione di badness dell'articolo (Xie et al. 2022); il

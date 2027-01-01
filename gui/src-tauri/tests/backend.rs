@@ -194,6 +194,17 @@ fn a_reference_checks_the_pairs() {
     );
     request.targets.clear();
     assert!(!run(request.sequence.clone(), &request).pairs.is_empty());
+    assert!(!own.transcripts);
+
+    // With transcripts appended, as the built-in human genome has them.
+    let template = &own.template;
+    let mut genome =
+        primerdesign_masker::Genome::read(format!(">chr\n{}\n", dna(2000, 77)).as_bytes(), None)
+            .unwrap();
+    let rna = format!(">NM_1.1 Homo sapiens a (AAA), mRNA\n{template}\n");
+    genome.append(primerdesign_masker::Genome::read_transcripts(rna.as_bytes(), None).unwrap());
+    let both = design(&request, &go, Some(&genome)).unwrap();
+    assert!(both.transcripts && !both.pairs.is_empty());
 }
 
 #[test]
@@ -217,7 +228,13 @@ fn a_gene_with_close_copies_gets_flagged_pairs() {
     let genome = primerdesign_masker::Genome::read(fasta.as_bytes(), None).unwrap();
     let got = design(&request, &AtomicBool::new(false), Some(&genome)).unwrap();
     assert!(!got.pairs.is_empty());
-    assert!(got.warnings.iter().any(|w| w.contains("No pair is unique")));
+    let warned = |w: &String| w.contains("Primer-BLAST may show other products");
+    assert_eq!(
+        got.warnings.iter().filter(|w| warned(w)).count(),
+        1,
+        "{:?}",
+        got.warnings
+    );
 }
 
 #[test]

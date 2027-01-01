@@ -1,9 +1,10 @@
-Every pair proposed is now checked more strictly against the genome.
+Every pair proposed on human sequences should now give a single gene in Primer-BLAST.
 
-- A primer is taken to bind with up to 4 mismatches instead of 3 (at most 1 in the last 5 bases at the 3' end). On human MMP9 the old limit let through a first pair that could amplify other places; all 5 pairs now pass. Where no pair passes, as on GAPDH mRNA with its many pseudogenes, the app shows pairs that pass at 3 mismatches and says so.
+- A primer is taken to bind with up to 4 mismatches instead of 3 (at most 1 in the last 5 bases at the 3' end). On human MMP9 the old limit let through a first pair that could amplify other places; all 5 pairs now pass.
 - The genome search was rewritten to keep the stricter check fast.
 - Next to the results you read, for example, *Checked against Human (GRCh38): dropped 14 primers that amplify elsewhere*, or that there was nothing to drop. Getting the same pairs with and without a genome is normal when they are already unique.
-- Since 0.1.3 the app downloads the human and *E. coli* genomes from NCBI once, at its first start (873 MB; about 1.7 GB of free disk while it works, 0.8 GB afterwards). Choose one, or your own FASTA file, under *Reference genome*.
+- With *Human (GRCh38)* pairs are also checked against the human RefSeq transcripts, counting the sites that Primer-BLAST reports. Primer-BLAST still lists the other splice variants of your own gene unless *Allow splice variants* is ticked. Where no pair passes the full check, the app shows pairs that pass a weaker one and warns that Primer-BLAST may show other products.
+- The app downloads the human genome, the human transcripts and *E. coli* from NCBI once (873 MB and 136 MB for human; about 1.7 GB of free disk while it works, 1 GB afterwards). If you already have the genome, only the transcripts are downloaded; until they arrive, runs use the genome alone and say so. Choose a genome, or your own FASTA file, under *Reference genome*.
 
 Download one file under **Assets** and open it:
 

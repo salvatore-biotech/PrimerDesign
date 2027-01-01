@@ -35,17 +35,19 @@ impl Current {
 }
 
 /// The genome of the last run, with the path, length and modification time
-/// it was read at.
-type Loaded = (PathBuf, u64, Option<SystemTime>, Arc<Genome>);
+/// of each file it was read from.
+type Loaded = (Vec<Read>, Arc<Genome>);
+type Read = (PathBuf, u64, Option<SystemTime>);
 
 #[derive(Default)]
 struct Cache(Arc<Mutex<Option<Loaded>>>);
 
-/// The genome at `path`, read again only if the file changed. Only one is kept,
-/// and none without a path.
+/// The genome at `path`, with the transcripts at `transcripts` after it, read
+/// again only if a file changed. Only one is kept, and none without a path.
 fn load(
     slot: &Mutex<Option<Loaded>>,
     path: Option<&Path>,
+    transcripts: Option<&Path>,
     cancel: &AtomicBool,
 ) -> Result<Option<Arc<Genome>>, PrimerError> {
     // Held while reading, so that two genomes are never loaded at once.
@@ -58,19 +60,36 @@ fn load(
         *slot = None;
         return Ok(None);
     };
-    let file = std::fs::metadata(path).map_err(|source| PrimerError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let (len, modified) = (file.len(), file.modified().ok());
-    if let Some((p, l, m, genome)) = slot.as_ref() {
-        if p == path && *l == len && *m == modified {
+    let files = std::iter::once(path)
+        .chain(transcripts)
+        .map(|path| {
+            let file = std::fs::metadata(path).map_err(|source| PrimerError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+            Ok((path.to_path_buf(), file.len(), file.modified().ok()))
+        })
+        .collect::<Result<Vec<Read>, PrimerError>>()?;
+    if let Some((read, genome)) = slot.as_ref() {
+        if *read == files {
             return Ok(Some(Arc::clone(genome)));
         }
     }
     *slot = None; // before reading, to not hold both
-    let genome = Arc::new(Genome::open(path, Some(cancel))?);
-    *slot = Some((path.to_path_buf(), len, modified, Arc::clone(&genome)));
+    let mut genome = Genome::open(path, Some(cancel))?;
+    if let Some(transcripts) = transcripts {
+        // Told apart from a damaged genome by the name it is refused under.
+        let rna = Genome::open_transcripts(transcripts, Some(cancel)).map_err(|e| match e {
+            PrimerError::InvalidParameter { reason, .. } => PrimerError::InvalidParameter {
+                name: "transcripts",
+                reason,
+            },
+            other => other,
+        })?;
+        genome.append(rna);
+    }
+    let genome = Arc::new(genome);
+    *slot = Some((files, Arc::clone(&genome)));
     Ok(Some(genome))
 }
 
@@ -98,15 +117,36 @@ async fn design(
             Some(Reference::File(path)) => (Some(path.clone()), None),
             Some(Reference::Builtin(id)) => (Some(store.path(id)?), Some(id)),
         };
-        let genome =
-            load(&slot, path.as_deref(), &cancel).map_err(|error| match (builtin, error) {
+        let (transcripts, unchecked) = match builtin.and_then(|id| store.transcripts(id)) {
+            None => (None, None),
+            Some(Ok(path)) => (Some(path), None),
+            Some(Err(why)) => (None, Some(why)),
+        };
+        let genome = load(&slot, path.as_deref(), transcripts.as_deref(), &cancel).map_err(
+            |error| match (builtin, error) {
+                (
+                    Some(id),
+                    PrimerError::InvalidParameter {
+                        name: "transcripts",
+                        ..
+                    },
+                ) => {
+                    store.discard_transcripts(id);
+                    "The stored transcripts were damaged and are being downloaded again.".to_owned()
+                }
                 (Some(id), PrimerError::InvalidParameter { .. }) => {
                     store.discard(id);
                     "The stored genome was damaged and is being downloaded again.".to_owned()
                 }
                 (_, error) => error.to_string(),
-            })?;
-        primerdesign_gui::design(&request, &cancel, genome.as_deref()).map_err(|e| e.to_string())
+            },
+        )?;
+        let mut response = primerdesign_gui::design(&request, &cancel, genome.as_deref())
+            .map_err(|e| e.to_string())?;
+        if let Some(why) = unchecked {
+            response.warnings.insert(0, why);
+        }
+        Ok(response)
     })
     .await
 }

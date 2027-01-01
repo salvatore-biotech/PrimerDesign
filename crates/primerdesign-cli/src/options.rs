@@ -156,6 +156,7 @@ pub(crate) enum Polymerase {
 }
 
 #[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("database").multiple(true)))]
 pub(crate) struct DesignArgs {
     /// Input file, `-` for standard input.
     #[arg(default_value = "-")]
@@ -230,14 +231,21 @@ pub(crate) struct DesignArgs {
     /// Largest accepted alignment score against the library.
     #[arg(long, value_parser = finite, requires = "mispriming_library")]
     pub max_library_score: Option<f64>,
-    /// Reference genome or transcriptome, FASTA (.gz accepted): drop pairs with unintended amplicons.
-    #[arg(long)]
+    /// Reference genome, FASTA (.gz accepted) or packed: drop pairs with unintended amplicons.
+    #[arg(long, group = "database")]
     pub reference: Option<PathBuf>,
+    /// Transcripts, NCBI RNA FASTA (.gz accepted) or packed, searched too, or alone: pairs may
+    /// amplify only splice variants of one gene, one of them at the intended size.
+    #[arg(long, group = "database")]
+    pub transcripts: Option<PathBuf>,
     /// Most mismatches at which a primer is still taken to bind [default: 4].
-    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=5), requires = "reference")]
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=5), requires = "database")]
     pub max_mismatches: Option<u8>,
+    /// Do not count the sites with 5 mismatches that Primer-BLAST reports.
+    #[arg(long, requires = "database")]
+    pub no_blast: bool,
     /// Longest unintended amplicon that drops a pair, in bp [default: 4000].
-    #[arg(long, requires = "reference")]
+    #[arg(long, requires = "database")]
     pub max_off_target_size: Option<usize>,
     /// 11-mer list for repeat masking (needs --list16).
     #[arg(long, requires = "list16")]

@@ -263,13 +263,31 @@ fn melt(args: &MeltArgs, cancel: &AtomicBool, out: &mut dyn Write) -> Result<u8>
     Ok(exit::OK)
 }
 
-/// The reference genome, `-` for standard input.
-fn reference(path: &Path, cancel: &AtomicBool) -> Result<Genome> {
-    if path == Path::new("-") {
-        Genome::read(std::io::stdin().lock(), Some(cancel))
-    } else {
-        Genome::open(path, Some(cancel))
-    }
+/// The reference genome (`-` for standard input) with the transcripts after
+/// it, or either alone.
+fn database(
+    genome: Option<&Path>,
+    transcripts: Option<&Path>,
+    cancel: &AtomicBool,
+) -> Result<Option<Genome>> {
+    let genome = match genome {
+        Some(path) if path == Path::new("-") => {
+            Some(Genome::read(std::io::stdin().lock(), Some(cancel))?)
+        }
+        Some(path) => Some(Genome::open(path, Some(cancel))?),
+        None => None,
+    };
+    let Some(path) = transcripts else {
+        return Ok(genome);
+    };
+    let transcripts = Genome::open_transcripts(path, Some(cancel))?;
+    Ok(Some(match genome {
+        Some(mut genome) => {
+            genome.append(transcripts);
+            genome
+        }
+        None => transcripts,
+    }))
 }
 
 /// The command line settings. A GC optimum that was not given is left at its
