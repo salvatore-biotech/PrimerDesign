@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/logo.png" width="300" alt="PrimerDesign logo: a DNA helix with a forward and a reverse primer">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+    <img src="docs/logo.png" width="220" alt="PrimerDesign logo: a DNA helix with a forward and a reverse primer">
+  </picture>
 </p>
 
 # PrimerDesign
