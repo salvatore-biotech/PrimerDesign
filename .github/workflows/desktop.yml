@@ -1,9 +1,12 @@
 # Builds the desktop app for each system and starts it on clean machines.
 # Pushing a branch such as release/v0.1.0 also prepares a draft release with the
 # files and the screenshots: check them, remove the screenshots and publish it.
+# Push that branch before main: a new branch with nothing new against main does
+# not start a run (start it by hand then, from the Actions page).
 name: Desktop app
 
 on:
+  workflow_dispatch:
   push:
     branches: ["**"]
     paths: [".github/**", "crates/**", "gui/**"]
