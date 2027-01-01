@@ -1,4 +1,10 @@
-First release of PrimerDesign, with a desktop app that runs without installing anything. The interface is in English.
+New primer settings and a one-tick start for qPCR.
+
+- **GC clamp** (default 1), **Max poly-X** (default 4, it was a hidden 5) and **optimal GC %** (default 50) under *Primer constraints*, together with the largest Tm difference within a pair.
+- **qPCR settings:** one tick fills in starting values for qPCR. Adapt Mg²⁺, salts and dNTP to your master mix.
+- The same settings on the command line (`--gc-clamp`, `--max-poly-x`, `--opt-gc`, `--max-tm-difference`, `--qpcr`). The first three are also in Python and WebAssembly.
+
+With the new defaults the same template can give different primers than version 0.1.0. To get closer to the old behaviour set GC clamp to 0 and Max poly-X to 5.
 
 Download one file under **Assets** and open it:
 

@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-benchmarks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "primerdesign-core",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-bindings"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "primerdesign-core",
  "primerdesign-dp",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "ctrlc",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "thiserror",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-dp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "dhat",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hashbrown",
  "primerdesign-core",
@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-masker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "memmap2",
  "primerdesign-core",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "primerdesign-thermo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "primerdesign-core",
  "proptest",

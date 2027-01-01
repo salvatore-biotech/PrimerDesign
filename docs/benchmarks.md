@@ -1,7 +1,7 @@
 # PrimerDesign and Primer3: measurements
 
 Timings measured on 1 January 2027 with `benchmarks/compare_primer3.py`: PrimerDesign
-0.1.0 with the GC clamp and the optimal GC % added after that release, and primer3-py 2.4.0, Python 3.13, one shared x86_64 virtual machine with
+0.1.1 and primer3-py 2.4.0, Python 3.13, one shared x86_64 virtual machine with
 4 cores. Timings on a shared machine are noisy: read them as orders of
 magnitude. primer3-py is used only as a black box.
 
