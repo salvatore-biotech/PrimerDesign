@@ -21,7 +21,7 @@ serde_json = "1"
 rayon.workspace = true
 primerdesign-core.workspace = true
 primerdesign-dp.workspace = true
-primerdesign-engine = { path = "../primerdesign-engine", version = "0.1.4" }
+primerdesign-engine = { path = "../primerdesign-engine", version = "0.1.5" }
 primerdesign-masker.workspace = true
 primerdesign-thermo.workspace = true
 

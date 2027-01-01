@@ -3,16 +3,16 @@ resolver = "2"
 members = ["crates/*", "benchmarks"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-primerdesign-core = { path = "crates/primerdesign-core", version = "0.1.4" }
-primerdesign-thermo = { path = "crates/primerdesign-thermo", version = "0.1.4" }
-primerdesign-dp = { path = "crates/primerdesign-dp", version = "0.1.4" }
-primerdesign-masker = { path = "crates/primerdesign-masker", version = "0.1.4" }
+primerdesign-core = { path = "crates/primerdesign-core", version = "0.1.5" }
+primerdesign-thermo = { path = "crates/primerdesign-thermo", version = "0.1.5" }
+primerdesign-dp = { path = "crates/primerdesign-dp", version = "0.1.5" }
+primerdesign-masker = { path = "crates/primerdesign-masker", version = "0.1.5" }
 memmap2 = "0.9"
 thiserror = "2"
 proptest = "1"
