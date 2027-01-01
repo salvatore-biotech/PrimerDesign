@@ -2,3 +2,7 @@
 # that still build on the declared `rust-version`.
 [resolver]
 incompatible-rust-versions = "fallback"
+
+# The Windows program carries the C runtime: nothing to install.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

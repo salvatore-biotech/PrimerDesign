@@ -39,7 +39,7 @@ function conditions() {
 async function request() {
   const file = $("library").files[0];
   const maxScore = number("library-score"); // read before the file is: it may change meanwhile
-  if (file && file.size > 16 * 1024 * 1024) throw "la libreria supera 16 MiB";
+  if (file && file.size > 16 * 1024 * 1024) throw "the library is larger than 16 MiB";
   return {
     probe: $("probe-on").checked
       ? {
@@ -92,7 +92,7 @@ async function design(event) {
   const file = $("library").files[0]?.name;
   clear();
   invoke("cancel", {}); // the previous run, even if this one never reaches the engine
-  status("Calcolo in corso…");
+  status("Calculating…");
   $("stop").hidden = false;
   try {
     const sent = await request();
@@ -104,7 +104,7 @@ async function design(event) {
     show();
   } catch (error) {
     if (mine !== generation) return;
-    status(String(error) === "cancelled" ? "Interrotto." : `Errore: ${error}`, true);
+    status(String(error) === "cancelled" ? "Stopped." : `Error: ${error}`, true);
   } finally {
     if (mine === generation) $("stop").hidden = true;
   }
@@ -114,12 +114,12 @@ function show() {
   const { response } = run;
   const count = response.pairs.length;
   status(count
-    ? `${response.id}: ${response.template.length} bp, ${count} coppie. Posizioni contate da 1.`
-    : `${response.id}: nessuna coppia soddisfa i vincoli.`, !count);
+    ? `${response.id}: ${response.template.length} bp, ${count} ${count === 1 ? "pair" : "pairs"}. Positions counted from 1.`
+    : `${response.id}: no pair meets the constraints.`, !count);
   $("warnings").replaceChildren(...response.warnings.map((w) => el("li", w)));
   const [forward, reverse, pairs] = response.explain;
   $("explain").querySelector("div").replaceChildren(
-    el("p", `Forward: ${forward}`), el("p", `Reverse: ${reverse}`), el("p", `Coppie: ${pairs}`));
+    el("p", `Forward: ${forward}`), el("p", `Reverse: ${reverse}`), el("p", `Pairs: ${pairs}`));
   $("explain").hidden = false;
   if (!count) return;
   const body = $("table").querySelector("tbody");
@@ -152,19 +152,19 @@ function sheetHead() {
   const c = run.conditions;
   const preset = { taq: "StandardTaq", q5: "NebQ5", phusion: "Phusion" }[c.preset];
   const lines = [
-    `Scheda primer: ${run.response.id} (${run.response.template.length} bp), ${new Date().toLocaleDateString("it-IT")}`,
-    `Polimerasi ${preset}; Na⁺ ${c.na_mm} mM, K⁺ ${c.k_mm} mM, ` +
+    `Primer sheet: ${run.response.id} (${run.response.template.length} bp), ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`,
+    `Polymerase ${preset}; Na⁺ ${c.na_mm} mM, K⁺ ${c.k_mm} mM, ` +
       `Mg²⁺ ${run.response.mg_mm} mM, dNTP ${c.dntp_mm} mM, primer ${c.dna_nm} nM, DMSO ${c.dmso_pct} %`,
   ];
   if (c.preset !== "taq") {
-    lines.push("Il preset imposta il Mg²⁺. Tm e Ta non coincidono con il calcolatore NEB.");
+    lines.push("The preset sets Mg²⁺. Tm and Ta do not match the NEB calculator.");
   }
   if (run.probe) {
     const { tm, dna_nm } = run.probe;
-    lines.push(`Sonda qPCR: Tm ${tm[0]}–${tm[2]} °C (ottimo ${tm[1]}), ${dna_nm ?? c.dna_nm} nM`);
+    lines.push(`qPCR probe: Tm ${tm[0]}–${tm[2]} °C (opt ${tm[1]}), ${dna_nm ?? c.dna_nm} nM`);
   }
   if (run.library) {
-    lines.push(`Libreria di mispriming: ${run.library.name}, punteggio massimo ${run.library.max_score}`);
+    lines.push(`Mispriming library: ${run.library.name}, maximum score ${run.library.max_score}`);
   }
   $("sheet-head").replaceChildren(...lines.map((line) => el("div", line)));
 }
@@ -172,10 +172,10 @@ function sheetHead() {
 // Shown under the table for the selected pair, and as columns when printed.
 function extras(p) {
   return [
-    ["Posizione", `${p.left_at[0]}–${p.right_at[1]}`],
+    ["Position", `${p.left_at[0]}–${p.right_at[1]}`],
     ["GC F / R (%)", `${p.gc[0].toFixed(0)} / ${p.gc[1].toFixed(0)}`],
     ["ΔG F/R (kcal/mol)", p.cross_dg.toFixed(2)],
-    ["Penalità", p.penalty.toFixed(2)],
+    ["Penalty", p.penalty.toFixed(2)],
   ];
 }
 
@@ -186,7 +186,7 @@ async function select(index) {
   [...$("table").querySelectorAll("tbody tr")].forEach((row, i) =>
     row.setAttribute("aria-selected", i === index));
   $("detail").hidden = false;
-  $("detail-title").textContent = `Coppia ${index + 1}`;
+  $("detail-title").textContent = `Pair ${index + 1}`;
   $("facts").replaceChildren(...extras(pair).map(([name, value]) => {
     const item = el("div");
     item.append(el("dt", name), el("dd", value, "mono"));
@@ -195,14 +195,14 @@ async function select(index) {
   const probe = pair.probe;
   $("probe-line").hidden = !probe;
   $("probe-line").replaceChildren(...(probe ? [
-    el("span", undefined, "key probe"), el("span", "Sonda 5'→3' "), el("span", probe.sequence, "mono"),
-    el("span", ` posizioni ${probe.at[0]}–${probe.at[1]}, filamento ${probe.reverse ? "−" : "+"}, ` +
+    el("span", undefined, "key probe"), el("span", "Probe 5'→3' "), el("span", probe.sequence, "mono"),
+    el("span", ` positions ${probe.at[0]}–${probe.at[1]}, strand ${probe.reverse ? "−" : "+"}, ` +
       `Tm ${probe.tm.toFixed(1)} °C, GC ${probe.gc.toFixed(0)} %`, "quiet"),
   ] : []));
   $("export-pdf").disabled = true;
   drawMap(pair);
-  $("shapes").replaceChildren(el("p", "Calcolo…", "quiet"));
-  $("melting").replaceChildren(el("p", "Calcolo…", "quiet"));
+  $("shapes").replaceChildren(el("p", "Calculating…", "quiet"));
+  $("melting").replaceChildren(el("p", "Calculating…", "quiet"));
   try {
     const amplicon = current.response.template.slice(pair.left_at[0] - 1, pair.right_at[1]);
     const found = await invoke("details",
@@ -214,7 +214,7 @@ async function select(index) {
     $("export-pdf").disabled = false;
   } catch (error) {
     if (run !== current || current.selected !== index) return;
-    $("shapes").replaceChildren(el("p", `Errore: ${error}`));
+    $("shapes").replaceChildren(el("p", `Error: ${error}`));
     $("melting").replaceChildren();
   }
 }
@@ -225,7 +225,7 @@ function drawMap(pair) {
   const width = 860, margin = 10, span = width - 2 * margin;
   const x = (position) => margin + (position / length) * span;
   const base = pair.probe ? 116 : 101; // the probe has a row of its own
-  const root = canvas(width, base + 3, `Amplicone da ${pair.left_at[0]} a ${pair.right_at[1]} su ${length} bp`);
+  const root = canvas(width, base + 3, `Amplicon from ${pair.left_at[0]} to ${pair.right_at[1]} of ${length} bp`);
   root.append(svg("line", { x1: margin, x2: width - margin, y1: 52, y2: 52, class: "axis" }));
   root.append(svg("rect", { x: x(pair.left_at[0] - 1), y: 49, height: 6,
     width: Math.max(1, x(pair.right_at[1]) - x(pair.left_at[0] - 1)) }));
@@ -256,7 +256,7 @@ function drawMap(pair) {
 // A hairpin is one row with arcs; a duplex is two rows, the second 3'→5'.
 function drawShape(shape) {
   const figure = el("figure");
-  const energy = shape.dg === null ? "nessuna struttura" : `ΔG ${shape.dg.toFixed(2)} kcal/mol`;
+  const energy = shape.dg === null ? "no structure" : `ΔG ${shape.dg.toFixed(2)} kcal/mol`;
   figure.append(el("figcaption", `${shape.title}: ${energy}`));
   const step = 11, left = 22;
   const letters = (root, sequence, x0, y, className) => [...sequence].forEach((base, i) =>
@@ -265,8 +265,8 @@ function drawShape(shape) {
     root.append(svg("text", { x: x0 - 14, y, "text-anchor": "middle", class: "mono" }, a));
     root.append(svg("text", { x: x0 + length * step + 3, y, "text-anchor": "middle", class: "mono" }, b));
   };
-  const name = shape.title.includes("sonda") ? "probe"
-    : shape.title.includes("reverse") && !shape.title.includes("forward") ? "reverse" : "forward";
+  const name = shape.title.startsWith("Probe") ? "probe"
+    : shape.title.startsWith("Reverse") ? "reverse" : "forward";
   if (shape.second === null) {
     const length = shape.first.length;
     const reach = Math.max(0, ...shape.pairs.map(([i, j]) => Math.abs(j - i)));
@@ -288,7 +288,7 @@ function drawShape(shape) {
     const top0 = left + Math.max(0, -offset) * step, low0 = left + Math.max(0, offset) * step;
     const width = Math.max(top0 + shape.first.length * step, low0 + n * step) + left;
     const root = canvas(width, 60, `${shape.title}, ${energy}`);
-    const lowerName = shape.title.includes("reverse") ? "reverse" : "forward";
+    const lowerName = /reverse/i.test(shape.title) ? "reverse" : "forward";
     letters(root, shape.first, top0, 14, name);
     letters(root, bottom, low0, 52, lowerName);
     ends(root, "5'", "3'", top0, shape.first.length, 14);
@@ -303,7 +303,7 @@ function drawShape(shape) {
 
 function drawMelting(points) {
   if (!points.length) {
-    $("melting").replaceChildren(el("p", "Non calcolata: l'amplicone contiene basi ambigue o supera 100 000 bp.", "quiet"));
+    $("melting").replaceChildren(el("p", "Not calculated: the amplicon has ambiguous bases or is over 100,000 bp.", "quiet"));
     return;
   }
   const width = 860, height = 220, left = 48, right = 10, top = 16, bottom = 30;
@@ -312,14 +312,14 @@ function drawMelting(points) {
   const high = Math.max(peak.slope, 1e-6);
   const x = (t) => left + ((t - t0) / (t1 - t0)) * (width - left - right);
   const y = (v) => height - bottom - (v / high) * (height - top - bottom);
-  const root = canvas(width, height, `Curva di melting, picco a ${peak.t.toFixed(1)} °C`);
+  const root = canvas(width, height, `Melting curve, peak at ${peak.t.toFixed(1)} °C`);
   root.append(svg("path", { d: `M ${left} ${top} V ${height - bottom} H ${width - right}`, class: "axis" }));
   for (let t = Math.ceil(t0 / 5) * 5; t <= t1; t += 5) {
     root.append(svg("line", { x1: x(t), x2: x(t), y1: height - bottom, y2: height - bottom + 4, class: "axis" }));
     root.append(svg("text", { x: x(t), y: height - bottom + 16, "text-anchor": "middle", class: "mono" }, String(t)));
   }
   root.append(svg("text", { x: width - right, y: height - 2, "text-anchor": "end" }, "°C"));
-  root.append(svg("text", { x: left + 4, y: 11 }, `−dθ/dT, massimo ${high.toFixed(3)} a ${peak.t.toFixed(1)} °C`));
+  root.append(svg("text", { x: left + 4, y: 11 }, `−dθ/dT, max ${high.toFixed(3)} at ${peak.t.toFixed(1)} °C`));
   root.append(svg("polyline", { class: "curve",
     points: points.map((p) => `${x(p.t).toFixed(1)},${y(Math.max(0, p.slope)).toFixed(1)}`).join(" ") }));
   $("melting").replaceChildren(root);
@@ -328,9 +328,9 @@ function drawMelting(points) {
 async function save(kind) {
   try {
     const saved = await invoke("export", { kind, id: run.response.id, pairs: run.response.pairs });
-    if (saved) status(`File ${kind.toUpperCase()} salvato.`);
+    if (saved) status(`${kind.toUpperCase()} file saved.`);
   } catch (error) {
-    status(`Errore: ${error}`, true);
+    status(`Error: ${error}`, true);
   }
 }
 
@@ -339,7 +339,7 @@ $("stop").addEventListener("click", () => {
   generation++; // also stops a run that is still reading its library
   invoke("cancel", {});
   $("stop").hidden = true;
-  status("Interrotto.", true);
+  status("Stopped.", true);
 });
 const presetNote = () => {
   $("preset-note").hidden = $("preset").value === "taq";
@@ -395,4 +395,4 @@ $("form").addEventListener("invalid", (e) => {
   if (group) group.open = true;
 }, true);
 $("export-pdf").addEventListener("click", () =>
-  invoke("print", {}).catch((error) => status(`Errore: ${error}`, true)));
+  invoke("print", {}).catch((error) => status(`Error: ${error}`, true)));

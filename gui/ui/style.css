@@ -39,7 +39,7 @@ textarea { width: 100%; padding: 5px; resize: vertical; font-size: 12px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .group { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 8px; color: var(--text); }
 .group summary { font-weight: 600; }
-.group.changed summary::after { content: " · modificato"; font-weight: 400; color: var(--quiet); }
+.group.changed summary::after { content: " · changed"; font-weight: 400; color: var(--quiet); }
 input:disabled { color: var(--quiet); background: var(--panel); }
 .row.two { grid-template-columns: 1.4fr 1fr 1fr; margin-top: 10px; }
 .row.two label { margin: 0; }

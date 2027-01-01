@@ -134,7 +134,7 @@ pub struct DesignResponse {
     pub template: String,
     /// Chosen pairs, best first.
     pub pairs: Vec<Pair>,
-    /// Non-fatal findings, in Italian.
+    /// Non-fatal findings.
     pub warnings: Vec<String>,
     /// Rejection counts: forward, reverse, pairs.
     pub explain: [String; 3],
@@ -216,20 +216,20 @@ fn read_targets(text: &str) -> Result<Vec<std::ops::Range<usize>>> {
 fn warning(w: &Warning) -> String {
     match w {
         Warning::TargetOutsideIncludedRegion { index } => {
-            format!("Il target {} è fuori dalla regione inclusa.", index + 1)
+            format!("Target {} is outside the included region.", index + 1)
         }
         Warning::TargetsExceedProductSize => {
-            "Nessuna lunghezza di prodotto ammessa contiene tutti i target.".into()
+            "No allowed product size contains all the targets.".into()
         }
         Warning::IncludedRegionShorterThanProducts => {
-            "La sequenza è più corta di ogni prodotto ammesso.".into()
+            "The sequence is shorter than every allowed product.".into()
         }
     }
 }
 
 fn explain(s: &OligoStats) -> String {
     format!(
-        "esaminati {}, GC {}, poli-X {}, Tm {}, hairpin {}, omodimero {}, ambigui {}, validi {}, non necessari {}",
+        "considered {}, GC {}, poly-X {}, Tm {}, hairpin {}, self-dimer {}, ambiguous {}, valid {}, not needed {}",
         s.considered, s.gc, s.poly_x, s.tm, s.hairpin, s.homodimer, s.ambiguous, s.ok, s.unchecked
     )
 }
@@ -327,7 +327,7 @@ pub fn design(request: &DesignRequest, cancel: &AtomicBool) -> Result<DesignResp
     let p = result.pair_stats;
     let mut warnings: Vec<String> = result.warnings.iter().map(warning).collect();
     if !result.selection_optimal {
-        warnings.push("La scelta delle coppie potrebbe non essere la migliore possibile.".into());
+        warnings.push("The selected pairs may not be the best possible.".into());
     }
     Ok(DesignResponse {
         mg_mm: config
@@ -341,8 +341,8 @@ pub fn design(request: &DesignRequest, cancel: &AtomicBool) -> Result<DesignResp
             explain(&result.left_stats),
             explain(&result.right_stats),
             format!(
-                "considerate {}, geometria {}, differenza di Tm {}, eterodimero {}, senza sonda {}, \
-                 primer simili alla libreria {}, valide {}",
+                "considered {}, geometry {}, Tm difference {}, cross-dimer {}, no probe {}, \
+                 primers similar to library {}, valid {}",
                 p.considered,
                 p.geometry,
                 p.tm_difference,
@@ -434,8 +434,8 @@ pub fn details(
     let mut pad = ThalScratchpad::new();
     let mut shapes = Vec::new();
     for (title, sequence, text) in [
-        ("Hairpin forward", &a, left),
-        ("Hairpin reverse", &b, right),
+        ("Forward hairpin", &a, left),
+        ("Reverse hairpin", &b, right),
     ] {
         let found = pad.fold(&model, sequence)?;
         shapes.push(Shape {
@@ -449,7 +449,7 @@ pub fn details(
     if let Some(text) = probe {
         let found = pad.fold(&model, &bases(text)?)?;
         shapes.push(Shape {
-            title: "Hairpin sonda",
+            title: "Probe hairpin",
             first: text.to_owned(),
             second: None,
             dg: found.map(|s| s.dg),
@@ -457,9 +457,9 @@ pub fn details(
         });
     }
     for (title, x, y, first, second) in [
-        ("Omodimero forward", &a, &a, left, left),
-        ("Omodimero reverse", &b, &b, right, right),
-        ("Eterodimero forward / reverse", &a, &b, left, right),
+        ("Forward self-dimer", &a, &a, left, left),
+        ("Reverse self-dimer", &b, &b, right, right),
+        ("Forward / reverse cross-dimer", &a, &b, left, right),
     ] {
         let found = pad.dimer(&model, x, y, AlignMode::Any)?;
         shapes.push(Shape {

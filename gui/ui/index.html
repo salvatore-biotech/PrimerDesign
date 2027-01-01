@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,54 +12,54 @@
 </header>
 <main>
   <form id="form" autocomplete="off">
-    <label for="sequence">Sequenza</label>
-    <textarea id="sequence" rows="10" spellcheck="false" class="mono" required placeholder="Incolla il DNA o un record FASTA"></textarea>
+    <label for="sequence">Sequence</label>
+    <textarea id="sequence" rows="10" spellcheck="false" class="mono" required placeholder="Paste DNA or a FASTA record"></textarea>
 
-    <div class="row two"><label for="product-min">Prodotto, bp</label>
-      <input id="product-min" type="number" value="100" title="Minimo" aria-label="Prodotto minimo" required>
-      <input id="product-max" type="number" value="300" title="Massimo" aria-label="Prodotto massimo" required></div>
+    <div class="row two"><label for="product-min">Product (bp)</label>
+      <input id="product-min" type="number" value="100" title="Minimum" aria-label="Minimum product size" required>
+      <input id="product-max" type="number" value="300" title="Maximum" aria-label="Maximum product size" required></div>
 
-    <label for="preset">Polimerasi</label>
+    <label for="preset">Polymerase</label>
     <select id="preset">
       <option value="taq">StandardTaq</option>
       <option value="q5">NebQ5</option>
       <option value="phusion">Phusion</option>
     </select>
-    <p id="preset-note" class="note" hidden>Il preset sceglie il Mg²⁺.
-      <strong>Tm e Ta non coincidono con il calcolatore NEB</strong> (buffer proprietari non modellati).</p>
+    <p id="preset-note" class="note" hidden>The preset sets Mg²⁺.
+      <strong>Tm and Ta do not match the NEB calculator</strong> (proprietary buffers are not modelled).</p>
 
     <div class="actions">
-      <button id="run" type="submit" class="primary">Disegna primer</button>
-      <button id="stop" type="button" hidden>Interrompi</button>
+      <button id="run" type="submit" class="primary">Design primers</button>
+      <button id="stop" type="button" hidden>Stop</button>
     </div>
 
     <details class="group">
-      <summary>Regione da amplificare</summary>
-      <label for="targets">Posizioni da 1, estremi inclusi (es. 250-300)</label>
+      <summary>Region to amplify</summary>
+      <label for="targets">Positions from 1, ends included (e.g. 250-300)</label>
       <input id="targets" class="mono" spellcheck="false">
     </details>
 
     <details class="group">
-      <summary>Vincoli dei primer</summary>
-      <div class="row head"><span></span><span>min</span><span>ottimo</span><span>max</span></div>
-      <div class="row"><span>Lunghezza (nt)</span>
-        <input id="size-min" type="number" value="18" aria-label="Lunghezza minima" required>
-        <input id="size-opt" type="number" value="20" aria-label="Lunghezza ottima" required>
-        <input id="size-max" type="number" value="25" aria-label="Lunghezza massima" required></div>
+      <summary>Primer constraints</summary>
+      <div class="row head"><span></span><span>min</span><span>opt</span><span>max</span></div>
+      <div class="row"><span>Length (nt)</span>
+        <input id="size-min" type="number" value="18" aria-label="Minimum length" required>
+        <input id="size-opt" type="number" value="20" aria-label="Optimal length" required>
+        <input id="size-max" type="number" value="25" aria-label="Maximum length" required></div>
       <div class="row"><span>Tm (°C)</span>
-        <input id="tm-min" type="number" step="0.1" value="57" aria-label="Tm minima" required>
-        <input id="tm-opt" type="number" step="0.1" value="60" aria-label="Tm ottima" required>
-        <input id="tm-max" type="number" step="0.1" value="63" aria-label="Tm massima" required></div>
+        <input id="tm-min" type="number" step="0.1" value="57" aria-label="Minimum Tm" required>
+        <input id="tm-opt" type="number" step="0.1" value="60" aria-label="Optimal Tm" required>
+        <input id="tm-max" type="number" step="0.1" value="63" aria-label="Maximum Tm" required></div>
       <div class="row"><span>GC (%)</span>
-        <input id="gc-min" type="number" step="1" value="20" aria-label="GC minimo" required>
+        <input id="gc-min" type="number" step="1" value="20" aria-label="Minimum GC" required>
         <span></span>
-        <input id="gc-max" type="number" step="1" value="80" aria-label="GC massimo" required></div>
-      <div class="row"><span>Coppie</span>
-        <input id="num-return" type="number" value="5" min="1" max="100" aria-label="Numero di coppie" required></div>
+        <input id="gc-max" type="number" step="1" value="80" aria-label="Maximum GC" required></div>
+      <div class="row"><span>Pairs</span>
+        <input id="num-return" type="number" value="5" min="1" max="100" aria-label="Number of pairs" required></div>
     </details>
 
     <details class="group">
-      <summary>Condizioni di reazione</summary>
+      <summary>Reaction conditions</summary>
       <div class="pairs">
         <label>Na⁺ (mM)<input id="na" type="number" step="any" value="0" required></label>
         <label>K⁺ (mM)<input id="k" type="number" step="any" value="50" required></label>
@@ -71,36 +71,36 @@
     </details>
 
     <details class="group">
-      <summary>Sonda qPCR</summary>
-      <label class="check"><input id="probe-on" type="checkbox"> Cerca anche una sonda in ogni amplicone</label>
+      <summary>qPCR probe</summary>
+      <label class="check"><input id="probe-on" type="checkbox"> Also find a probe in each amplicon</label>
       <div id="probe-fields">
-        <div class="row head"><span></span><span>min</span><span>ottimo</span><span>max</span></div>
+        <div class="row head"><span></span><span>min</span><span>opt</span><span>max</span></div>
         <div class="row"><span>Tm (°C)</span>
-          <input id="probe-tm-min" type="number" step="0.1" value="65" aria-label="Tm minima della sonda" required>
-          <input id="probe-tm-opt" type="number" step="0.1" value="69" aria-label="Tm ottima della sonda" required>
-          <input id="probe-tm-max" type="number" step="0.1" value="73" aria-label="Tm massima della sonda" required></div>
-        <label for="probe-dna">Concentrazione (nM, vuoto = come i primer)</label>
+          <input id="probe-tm-min" type="number" step="0.1" value="65" aria-label="Minimum probe Tm" required>
+          <input id="probe-tm-opt" type="number" step="0.1" value="69" aria-label="Optimal probe Tm" required>
+          <input id="probe-tm-max" type="number" step="0.1" value="73" aria-label="Maximum probe Tm" required></div>
+        <label for="probe-dna">Concentration (nM, empty = same as primers)</label>
         <input id="probe-dna" type="number" step="any" class="mono">
-        <p class="quiet">La sonda non entra nel CSV d'ordine: va ordinata con fluoroforo e quencher.</p>
+        <p class="quiet">The probe is not in the order CSV: order it with a fluorophore and quencher.</p>
       </div>
     </details>
 
     <details class="group">
-      <summary>Libreria di mispriming</summary>
-      <label for="library">File FASTA di sequenze da evitare (ripetizioni, vettori)</label>
+      <summary>Mispriming library</summary>
+      <label for="library">FASTA file of sequences to avoid (repeats, vectors)</label>
       <input id="library" type="file" accept=".fa,.fasta,.fna,.txt">
-      <button id="library-clear" type="button" hidden>Togli il file</button>
-      <p class="quiet">Con file oltre qualche centinaio di kB il calcolo può richiedere minuti.</p>
-      <label for="library-score">Punteggio massimo ammesso</label>
+      <button id="library-clear" type="button" hidden>Remove file</button>
+      <p class="quiet">Files over a few hundred kB can take minutes.</p>
+      <label for="library-score">Maximum allowed score</label>
       <input id="library-score" type="number" step="any" value="12" class="mono" required>
     </details>
   </form>
 
   <section id="results">
     <div class="bar">
-      <p id="status" aria-live="polite">Incolla una sequenza e premi «Disegna primer».</p>
+      <p id="status" aria-live="polite">Paste a sequence and press “Design primers”.</p>
       <div id="exports" class="actions" hidden>
-        <span class="quiet">Esporta</span>
+        <span class="quiet">Export</span>
         <button id="export-csv">CSV</button>
         <button id="export-tsv">TSV</button>
         <button id="export-fasta">FASTA</button>
@@ -115,9 +115,9 @@
           <th>#</th><th><span class="key forward"></span>Forward 5'→3'</th>
           <th><span class="key reverse"></span>Reverse 5'→3'</th>
           <th>bp</th><th>Tm F / R</th><th>Ta</th>
-          <th class="print-cell">Posizione</th><th class="print-cell">GC F / R</th>
-          <th class="print-cell">ΔG F/R</th><th class="print-cell">Penalità</th>
-          <th class="print-cell probe-col"><span class="key probe"></span>Sonda 5'→3'</th>
+          <th class="print-cell">Position</th><th class="print-cell">GC F / R</th>
+          <th class="print-cell">ΔG F/R</th><th class="print-cell">Penalty</th>
+          <th class="print-cell probe-col"><span class="key probe"></span>Probe 5'→3'</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -127,23 +127,23 @@
       <p id="probe-line" hidden></p>
       <dl id="facts"></dl>
       <div class="tabs" role="tablist">
-        <button type="button" role="tab" id="tab-map" aria-controls="panel-map">Mappa</button>
-        <button type="button" role="tab" id="tab-shapes" aria-controls="panel-shapes">Strutture</button>
+        <button type="button" role="tab" id="tab-map" aria-controls="panel-map">Map</button>
+        <button type="button" role="tab" id="tab-shapes" aria-controls="panel-shapes">Structures</button>
         <button type="button" role="tab" id="tab-melting" aria-controls="panel-melting">Melting</button>
       </div>
-      <div id="panel-map" class="panel" role="tabpanel" aria-labelledby="tab-map"><h3 class="print-only">Mappa dell'amplicone</h3><div id="map"></div></div>
+      <div id="panel-map" class="panel" role="tabpanel" aria-labelledby="tab-map"><h3 class="print-only">Amplicon map</h3><div id="map"></div></div>
       <div id="panel-shapes" class="panel" role="tabpanel" aria-labelledby="tab-shapes">
-        <h3 class="print-only">Strutture previste</h3>
-        <p class="quiet">Calcolate a 37 °C in 1 M Na⁺.</p>
+        <h3 class="print-only">Predicted structures</h3>
+        <p class="quiet">Computed at 37 °C in 1 M Na⁺.</p>
         <div id="shapes"></div>
       </div>
       <div id="panel-melting" class="panel" role="tabpanel" aria-labelledby="tab-melting">
-        <h3 class="print-only">Curva di melting</h3>
-        <p class="quiet">Stima per l'amplicone, non confrontata con dati sperimentali.</p>
+        <h3 class="print-only">Melting curve</h3>
+        <p class="quiet">Estimate for the amplicon, not compared with experimental data.</p>
         <div id="melting"></div>
       </div>
     </div>
-    <details id="explain" hidden><summary>Perché i candidati sono stati scartati</summary><div class="mono"></div></details>
+    <details id="explain" hidden><summary>Why candidates were rejected</summary><div class="mono"></div></details>
   </section>
 </main>
 <script src="app.js"></script>

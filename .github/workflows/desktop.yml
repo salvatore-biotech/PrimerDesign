@@ -1,0 +1,113 @@
+# Builds the desktop app for each system and starts it on clean machines.
+# Pushing a tag such as v0.1.0 also publishes a release with the files.
+name: Desktop app
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths: [".github/**", "crates/**", "gui/**"]
+
+permissions:
+  contents: read
+
+env:
+  TAURI: npx --yes @tauri-apps/cli@2.13.1
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, file: PrimerDesign-windows-x64.exe }
+          - { os: macos-15, file: PrimerDesign-macos-universal.zip }
+          # The oldest Ubuntu available: the AppImage needs its glibc or newer.
+          - { os: ubuntu-22.04, file: PrimerDesign-linux-x86_64.AppImage }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: gui/src-tauri
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Windows'
+        run: |
+          $TAURI build --no-bundle -- --locked
+          cp target/release/primerdesign-gui.exe "$RUNNER_TEMP/${{ matrix.file }}"
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          $TAURI build --target universal-apple-darwin --bundles app -- --locked
+          app=target/universal-apple-darwin/release/bundle/macos/PrimerDesign.app
+          lipo -archs "$app"/Contents/MacOS/*
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/${{ matrix.file }}"
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf
+          $TAURI build --bundles appimage -- --locked
+          cp target/release/bundle/appimage/*.AppImage "$RUNNER_TEMP/${{ matrix.file }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: ${{ runner.temp }}/${{ matrix.file }}
+          if-no-files-found: error
+
+  start:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, file: PrimerDesign-windows-x64.exe }
+          - { os: macos-15, file: PrimerDesign-macos-universal.zip }
+          - { os: macos-15-intel, file: PrimerDesign-macos-universal.zip }
+          - { os: ubuntu-24.04, file: PrimerDesign-linux-x86_64.AppImage }
+          - { os: ubuntu-26.04, file: PrimerDesign-linux-x86_64.AppImage }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.file }}
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: .github/smoke/windows.ps1 "$PWD\${{ matrix.file }}" "$PWD\${{ matrix.os }}.png"
+      - if: runner.os == 'macOS'
+        run: |
+          ditto -x -k ${{ matrix.file }} .
+          bash .github/smoke/macos.sh PrimerDesign.app ${{ matrix.os }}.png
+      - if: runner.os == 'Linux'
+        run: |
+          chmod +x ${{ matrix.file }}
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb xauth xdotool xclip imagemagick
+          xvfb-run -s "-screen 0 1400x900x24" bash .github/smoke/linux.sh ./${{ matrix.file }} ${{ matrix.os }}.png
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshot-${{ matrix.os }}
+          path: ${{ matrix.os }}.png
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: start
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: PrimerDesign-*
+          merge-multiple: true
+          path: files
+      - run: >
+          gh release create "$GITHUB_REF_NAME" files/*
+          --verify-tag --title "PrimerDesign ${GITHUB_REF_NAME#v}"
+          --notes-file docs/release-notes.md
