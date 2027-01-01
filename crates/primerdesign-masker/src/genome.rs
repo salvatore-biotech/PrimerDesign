@@ -28,6 +28,10 @@ const CHUNK: usize = 1 << 20;
 /// Blocks of `W` words in one parallel task (32 Ki words).
 const TASK_BLOCKS: usize = (32 << 10) / W;
 
+/// Where each part of a search by parts ends, in 64ths of the genome: most
+/// of what rules a primer out shows early.
+const PARTS: [usize; 11] = [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64];
+
 /// A reference held as three bit planes, all sequences one after another with
 /// one invalid base between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +87,30 @@ impl SiteSearch {
     }
 }
 
+/// The sites of one primer, found over as much of the genome as was searched.
+#[derive(Debug, Clone, Default)]
+pub struct Progress {
+    sites: Vec<Site>,
+    /// Parts searched.
+    parts: usize,
+    /// More than `SiteSearch::max_sites` were found.
+    overflowed: bool,
+}
+
+impl Progress {
+    /// The sites found so far, in order of position; `None` if too many.
+    #[must_use]
+    pub fn sites(&self) -> Option<&[Site]> {
+        (!self.overflowed).then_some(&self.sites)
+    }
+
+    /// Whether searching further would tell nothing more.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.overflowed || self.parts == PARTS.len()
+    }
+}
+
 /// A product that two binding sites could amplify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Amplicon {
@@ -106,6 +134,28 @@ fn invalid(name: &'static str, reason: impl Into<String>) -> PrimerError {
 fn check(cancel: Option<&AtomicBool>) -> Result<()> {
     if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
         return Err(PrimerError::Cancelled);
+    }
+    Ok(())
+}
+
+fn check_search(primers: &[Vec<Base>], search: &SiteSearch) -> Result<()> {
+    search.validate()?;
+    for primer in primers {
+        if primer.len() < *PRIMER_LEN.start() {
+            return Err(PrimerError::SequenceTooShort {
+                len: primer.len(),
+                min: *PRIMER_LEN.start(),
+            });
+        }
+        if primer.len() > *PRIMER_LEN.end() {
+            return Err(PrimerError::SequenceTooLong {
+                len: primer.len(),
+                max: *PRIMER_LEN.end(),
+            });
+        }
+        if let Some(position) = primer.iter().position(|&b| b == Base::N) {
+            return Err(PrimerError::AmbiguousBase { position });
+        }
     }
     Ok(())
 }
@@ -474,7 +524,7 @@ struct Seed {
     queries: Vec<Query>,
 }
 
-fn seeds(primers: &[Vec<Base>]) -> Vec<Seed> {
+fn seeds(primers: &[&[Base]]) -> Vec<Seed> {
     let mut seeds: Vec<Seed> = Vec::new();
     for (primer, bases) in primers.iter().enumerate() {
         let len = bases.len();
@@ -929,55 +979,110 @@ impl Genome {
         search: &SiteSearch,
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<Option<Vec<Site>>>> {
-        search.validate()?;
-        for primer in primers {
-            if primer.len() < *PRIMER_LEN.start() {
-                return Err(PrimerError::SequenceTooShort {
-                    len: primer.len(),
-                    min: *PRIMER_LEN.start(),
-                });
-            }
-            if primer.len() > *PRIMER_LEN.end() {
-                return Err(PrimerError::SequenceTooLong {
-                    len: primer.len(),
-                    max: *PRIMER_LEN.end(),
-                });
-            }
-            if let Some(position) = primer.iter().position(|&b| b == Base::N) {
-                return Err(PrimerError::AmbiguousBase { position });
+        check_search(primers, search)?;
+        let mut progress = vec![Progress::default(); primers.len()];
+        let all: Vec<usize> = (0..primers.len()).collect();
+        self.search_blocks(
+            primers,
+            &all,
+            &mut progress,
+            0..self.blocks(),
+            search,
+            cancel,
+        )?;
+        Ok(progress
+            .into_iter()
+            .map(|p| (!p.overflowed).then_some(p.sites))
+            .collect())
+    }
+
+    /// [`Genome::sites`] one part of the genome after another, for the primers
+    /// that `wanted` still asks for, as judged from what was found so far.
+    /// `progress`, one for each primer, may come from an earlier call with the
+    /// same `search`: each primer goes on from where it stopped.
+    pub fn sites_while(
+        &self,
+        primers: &[Vec<Base>],
+        progress: &mut [Progress],
+        search: &SiteSearch,
+        cancel: Option<&AtomicBool>,
+        mut wanted: impl FnMut(&[Progress]) -> Vec<bool>,
+    ) -> Result<()> {
+        check_search(primers, search)?;
+        if progress.len() != primers.len() {
+            return Err(invalid("progress", "one is needed for each primer"));
+        }
+        loop {
+            let wanted = wanted(progress);
+            let open = |i: &usize| wanted.get(*i) == Some(&true) && !progress[*i].is_complete();
+            let behind = (0..primers.len()).filter(open).map(|i| progress[i].parts);
+            let Some(part) = behind.min() else {
+                return Ok(());
+            };
+            // Those further on wait until the others catch up.
+            let group: Vec<usize> = (0..primers.len())
+                .filter(|i| open(i) && progress[*i].parts == part)
+                .collect();
+            let end = |parts: usize| match parts {
+                0 => 0,
+                _ => self.blocks() * PARTS[parts - 1] / 64,
+            };
+            let range = end(part)..end(part + 1);
+            self.search_blocks(primers, &group, progress, range, search, cancel)?;
+            for &i in &group {
+                progress[i].parts += 1;
             }
         }
-        let seeds = seeds(primers);
-        let found: Vec<AtomicUsize> = primers.iter().map(|_| AtomicUsize::new(0)).collect();
+    }
+
+    /// Number of blocks of `W` words.
+    fn blocks(&self) -> usize {
+        self.len.div_ceil(64).div_ceil(W)
+    }
+
+    /// Adds to `progress` the sites in the blocks `range` of the primers
+    /// listed in `group`.
+    fn search_blocks(
+        &self,
+        primers: &[Vec<Base>],
+        group: &[usize],
+        progress: &mut [Progress],
+        range: std::ops::Range<usize>,
+        search: &SiteSearch,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<()> {
+        let chosen: Vec<&[Base]> = group.iter().map(|&i| primers[i].as_slice()).collect();
+        let seeds = seeds(&chosen);
+        let found: Vec<AtomicUsize> = group
+            .iter()
+            .map(|&i| AtomicUsize::new(progress[i].sites.len()))
+            .collect();
         let allowed = u32::from(search.max_mismatches);
-        let blocks = self.len.div_ceil(64).div_ceil(W);
-        let parts: Vec<Vec<(usize, Site)>> = (0..blocks.div_ceil(TASK_BLOCKS))
+        let parts: Vec<Vec<(usize, Site)>> = (0..range.len().div_ceil(TASK_BLOCKS))
             .into_par_iter()
             .map(|task| {
                 check(cancel)?;
                 let mut out = Vec::new();
-                let range = task * TASK_BLOCKS..blocks.min((task + 1) * TASK_BLOCKS);
-                scan_fastest(self, &seeds, range, allowed, &mut |primer, site| {
-                    if found[primer].fetch_add(1, Ordering::Relaxed) < search.max_sites {
+                let from = range.start + task * TASK_BLOCKS;
+                let blocks = from..range.end.min(from + TASK_BLOCKS);
+                scan_fastest(self, &seeds, blocks, allowed, &mut |primer, site| {
+                    // One more than allowed tells that there are too many.
+                    if found[primer].fetch_add(1, Ordering::Relaxed) <= search.max_sites {
                         out.push((primer, site));
                     }
                 });
                 Ok(out)
             })
             .collect::<Result<_>>()?;
-        let mut sites: Vec<Option<Vec<Site>>> = found
-            .iter()
-            .map(|n| (n.load(Ordering::Relaxed) <= search.max_sites).then(Vec::new))
-            .collect();
         for (index, site) in parts.into_iter().flatten() {
-            if let Some(list) = &mut sites[index] {
-                list.push(site);
-            }
+            progress[group[index]].sites.push(site);
         }
-        for list in sites.iter_mut().flatten() {
-            list.sort_unstable_by_key(|s| (s.start, s.strand));
+        for &i in group {
+            let one = &mut progress[i];
+            one.overflowed = one.sites.len() > search.max_sites;
+            one.sites.sort_unstable_by_key(|s| (s.start, s.strand));
         }
-        Ok(sites)
+        Ok(())
     }
 
     /// Up to `limit` products of at most `max_size` bases from a plus site and

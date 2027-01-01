@@ -8,7 +8,7 @@ use primerdesign_core::{
     Base, Chemistry, DesignConfig, NormalizedTarget, PrimerError, Result, SeqTarget, Warning,
 };
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel};
-use primerdesign_masker::{Amplicon, Genome, Mask, Site, SnpSet, SpecificityChecker};
+use primerdesign_masker::{Amplicon, Genome, Mask, Progress, Site, SnpSet, SpecificityChecker};
 use rayon::prelude::*;
 
 use crate::cache::{CompactPairEval, PairCache};
@@ -49,6 +49,10 @@ struct EarlyStop {
     chosen: Option<f64>,
     /// Pool size that warrants a new selection.
     retry_at: usize,
+    /// Penalty of the best 0, 1, ... compatible pairs of the pool, fewer than
+    /// asked for, and the pool size then. `None` if not proven.
+    rest: Option<Vec<f64>>,
+    rest_at: usize,
 }
 
 /// Longest template accepted: candidates of every position are kept in memory.
@@ -313,9 +317,9 @@ fn intended(products: &[Amplicon]) -> Option<bool> {
 /// Which primers are specific, by sequence identifier: left and right.
 type Specific = [HashMap<u32, bool>; 2];
 
-/// Sites in the reference genome by sequence identifier, left and right;
-/// `None` for a primer with too many.
-type GenomeSites = [HashMap<u32, Option<Vec<Site>>>; 2];
+/// Sites in the reference genome by sequence identifier, left and right, as far
+/// as each primer was searched for.
+type GenomeSites = [HashMap<u32, Progress>; 2];
 
 struct Run<'a> {
     annotations: Annotations,
@@ -762,9 +766,11 @@ impl Run<'_> {
     /// change the selection made from `pool`.
     ///
     /// The selection is costly, so it is not repeated for every batch: a bound
-    /// found once stays valid as the pool grows, a selection that could not be
-    /// proven best is never retried, and the pool must grow by half first.
-    fn settled(&self, pool: &[PrimerPair], next: f64, stop: &mut EarlyStop) -> bool {
+    /// found once stays valid as the pool grows, and the pool must grow by half
+    /// first; a selection that could not be proven best is never retried.
+    /// With `dear` pairs, those that cost a genome scan, every growth of the
+    /// pool warrants a new selection and the bound is sharper.
+    fn settled(&self, pool: &[PrimerPair], next: f64, dear: bool, stop: &mut EarlyStop) -> bool {
         let settings = &self.designer.settings;
         let count = settings.num_return;
         if pool.len() >= count && pool.len() >= stop.retry_at {
@@ -782,16 +788,58 @@ impl Run<'_> {
             }
             // Half as many pairs again before the next try: the tries must not
             // cost more than what they save.
-            stop.retry_at = if selection.optimal {
-                pool.len() + pool.len() / 2 + 1
-            } else {
-                usize::MAX
+            stop.retry_at = match (selection.optimal, dear) {
+                (true, true) => pool.len() + 1,
+                (false, false) => usize::MAX,
+                _ => pool.len() + pool.len() / 2 + 1,
             };
         }
         // A set with a later pair costs at least that pair and the cheapest
         // rest.
-        stop.chosen
-            .is_some_and(|chosen| chosen < next + self.cheapest_rest(pool, next))
+        let Some(chosen) = stop.chosen else {
+            return false;
+        };
+        if chosen < next + self.cheapest_rest(pool, next) {
+            return true;
+        }
+        if !dear {
+            return false;
+        }
+        if stop.rest_at != pool.len() {
+            stop.rest = self.best_of(pool);
+            stop.rest_at = pool.len();
+        }
+        // The rest is some pairs of `pool` and, for the others, unseen ones.
+        stop.rest.as_ref().is_some_and(|best| {
+            let costs = best.iter().enumerate();
+            let rest = costs
+                .map(|(k, &sum)| sum + (count - 1 - k) as f64 * next)
+                .fold(f64::INFINITY, f64::min);
+            chosen < next + rest
+        })
+    }
+
+    /// See `EarlyStop::rest`.
+    fn best_of(&self, pool: &[PrimerPair]) -> Option<Vec<f64>> {
+        let settings = &self.designer.settings;
+        let items = conflicts(pool);
+        let mut best = vec![0.0];
+        for k in 1..settings.num_return {
+            let found = select_within(
+                &items,
+                k,
+                settings.min_three_prime_distance,
+                STOP_TEST_BUDGET,
+            );
+            if !found.optimal {
+                return None;
+            }
+            if found.chosen.len() < k {
+                break;
+            }
+            best.push(found.chosen.iter().map(|&i| pool[i].penalty).sum());
+        }
+        Some(best)
     }
 
     /// Whether `num_return` compatible pairs can be taken from `pool`.
@@ -952,51 +1000,89 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Looks up in `genome`, in one scan, the primers of `pairs` not yet
-    /// looked up, and marks unspecific those with too many sites or which
-    /// amplify on their own.
+    /// Looks up in `genome` the primers of `pairs`, part by part, dropping a
+    /// pair as soon as an unintended product is certain and a primer once no
+    /// pair left needs it. Marks unspecific the primers with too many sites or
+    /// which amplify on their own. Returns the pairs that amplify something
+    /// else, whose products go to `places`.
     fn scan_genome(
         &self,
         genome: &Genome,
         pairs: &[Ranked],
         found: &mut GenomeSites,
         known: &mut Specific,
+        places: &mut Vec<Amplicon>,
         stats: &mut PairStats,
-    ) -> Result<()> {
+    ) -> Result<HashSet<(u32, u32)>> {
         let settings = &self.designer.settings;
-        let mut queued = [HashSet::new(), HashSet::new()];
-        let mut new = Vec::new();
+        let mut index = [HashMap::new(), HashMap::new()];
+        // The side and identifier of each primer to look up.
+        let mut wanted = Vec::new();
         let mut primers = Vec::new();
+        let mut open = Vec::new();
         for &item in pairs {
             let (a, b) = self.sequences(item);
             let ids = [
                 self.lefts[item.left as usize].sequence_id,
                 self.rights[item.right as usize].sequence_id,
             ];
+            let mut both = [0; 2];
             for (side, (id, primer)) in ids.into_iter().zip([a, b]).enumerate() {
-                if !found[side].contains_key(&id) && queued[side].insert(id) {
-                    new.push((side, id));
+                both[side] = *index[side].entry(id).or_insert_with(|| {
+                    wanted.push((side, id));
                     primers.push(primer);
+                    primers.len() - 1
+                });
+            }
+            open.push((item, both));
+        }
+        let mut progress: Vec<Progress> = wanted
+            .iter()
+            .map(|(side, id)| found[*side].remove(id).unwrap_or_default())
+            .collect();
+        let mut failing = HashSet::new();
+        let max = settings.max_off_target_size;
+        let search = &settings.site_search;
+        genome.sites_while(&primers, &mut progress, search, self.cancel, |progress| {
+            for ((&(side, id), primer), one) in wanted.iter().zip(&primers).zip(progress) {
+                let len = primer.len();
+                if known[side].get(&id) != Some(&false)
+                    && one
+                        .sites()
+                        .is_none_or(|s| !genome.amplicons(len, s, len, s, max, 1).is_empty())
+                {
+                    stats.unspecific_primers += 1;
+                    known[side].insert(id, false);
                 }
             }
-        }
-        if primers.is_empty() {
-            return Ok(());
-        }
-        let answers = genome.sites(&primers, &settings.site_search, self.cancel)?;
-        for (((side, id), primer), sites) in new.into_iter().zip(primers).zip(answers) {
-            let len = primer.len();
-            let unspecific = sites.as_ref().is_none_or(|s| {
-                let max = settings.max_off_target_size;
-                !genome.amplicons(len, s, len, s, max, 1).is_empty()
+            let mut needed = vec![false; progress.len()];
+            open.retain(|&(item, both)| {
+                if both
+                    .iter()
+                    .any(|&i| known[wanted[i].0].get(&wanted[i].1) == Some(&false))
+                {
+                    return false;
+                }
+                let [a, b] = both.map(|i| progress[i].sites().unwrap_or_default());
+                let products = self.products(genome, item, a, b);
+                if intended(&products).is_none() {
+                    if places.len() < MAX_HOTSPOTS {
+                        places.extend(products);
+                    }
+                    failing.insert((item.left, item.right));
+                    return false;
+                }
+                for i in both {
+                    needed[i] = true;
+                }
+                true
             });
-            if unspecific {
-                stats.unspecific_primers += 1;
-                known[side].insert(id, false);
-            }
-            found[side].insert(id, if unspecific { None } else { sites });
+            needed
+        })?;
+        for ((side, id), one) in wanted.into_iter().zip(progress) {
+            found[side].insert(id, one);
         }
-        Ok(())
+        Ok(failing)
     }
 
     /// The pairs of `pairs` that amplify something unintended within
@@ -1036,8 +1122,9 @@ impl Run<'_> {
     ) -> Option<bool> {
         let left = self.lefts[item.left as usize].sequence_id;
         let right = self.rights[item.right as usize].sequence_id;
-        let a = found[0].get(&left)?.as_ref()?;
-        let b = found[1].get(&right)?.as_ref()?;
+        let complete = |p: &&Progress| p.is_complete();
+        let a = found[0].get(&left).filter(complete)?.sites()?;
+        let b = found[1].get(&right).filter(complete)?.sites()?;
         let products = self.products(genome, item, a, b);
         let verdict = intended(&products);
         if verdict.is_none() && places.len() < MAX_HOTSPOTS {
@@ -1096,8 +1183,16 @@ impl Run<'_> {
             // Set when the pairs ranked from here on would be the wrong ones.
             let mut restart = false;
             while start < ordered.len() {
-                let batch = &ordered[start..ordered.len().min(start + step)];
+                let mut batch = &ordered[start..ordered.len().min(start + step)];
                 start += batch.len();
+                // Do not scan the genome for pairs too dear to be chosen.
+                let mut last = false;
+                if genome.is_some() && lazy && topping.is_none() {
+                    let open =
+                        batch.partition_point(|p| !self.settled(&pool, p.penalty, true, &mut stop));
+                    last = open < batch.len();
+                    batch = &batch[..open];
+                }
                 step = (step * 2).min(largest);
                 check_cancel(self.cancel)?;
                 self.check_structures(batch)?;
@@ -1168,7 +1263,14 @@ impl Run<'_> {
                             largest = GENOME_SIFTED_BATCH;
                         }
                     }
-                    self.scan_genome(genome, &viable, &mut found, &mut known, stats)?;
+                    failing.extend(self.scan_genome(
+                        genome,
+                        &viable,
+                        &mut found,
+                        &mut known,
+                        &mut places,
+                        stats,
+                    )?);
                 }
                 for item in open {
                     let (left, right) = ids(&item);
@@ -1241,9 +1343,10 @@ impl Run<'_> {
                 }
                 if lazy
                     && topping.is_none()
-                    && batch
-                        .last()
-                        .is_some_and(|p| self.settled(&pool, p.penalty, &mut stop))
+                    && (last
+                        || batch.last().is_some_and(|p| {
+                            self.settled(&pool, p.penalty, genome.is_some(), &mut stop)
+                        }))
                 {
                     return Ok(pool);
                 }

@@ -20,7 +20,7 @@ mod snp;
 mod specificity;
 mod word;
 
-pub use genome::{Amplicon, Genome, Site, SiteSearch, THREE_PRIME};
+pub use genome::{Amplicon, Genome, Progress, Site, SiteSearch, THREE_PRIME};
 pub use list::{KmerList, read_counts, write_list};
 pub use mask::{Mask, MaskExtent, Masker};
 pub use model::FailureModel;

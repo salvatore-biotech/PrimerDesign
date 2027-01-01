@@ -4,7 +4,7 @@ use std::io::{BufReader, Write};
 use std::sync::atomic::AtomicBool;
 
 use primerdesign_core::{Base, PrimerError};
-use primerdesign_masker::{Amplicon, Genome, Site, SiteSearch, Strand};
+use primerdesign_masker::{Amplicon, Genome, Progress, Site, SiteSearch, Strand};
 use proptest::prelude::*;
 
 const BASES: [Base; 4] = [Base::A, Base::C, Base::G, Base::T];
@@ -345,4 +345,57 @@ fn hostile_packed_headers_are_refused() {
     longer.push(0);
     assert!(reopen("longer", &longer).is_err());
     assert!(reopen("magic", b"PDGENOM1").is_err());
+}
+
+#[test]
+fn a_search_by_parts_finds_the_same_sites() {
+    let mut rng = Rng(7);
+    let mut copy = |text: &[u8]| -> Vec<u8> {
+        let mut text = text.to_vec();
+        for _ in 0..text.len() / 100 {
+            let at = rng.below(text.len());
+            text[at] = b"ACGT"[rng.below(4)];
+        }
+        text
+    };
+    let mut seed = Rng(11);
+    let unit: Vec<u8> = (0..3000).map(|_| b"ACGT"[seed.below(4)]).collect();
+    // Long enough for every part, with diverged copies throughout.
+    let parts: Vec<Vec<u8>> = (0..100).map(|_| copy(&unit)).collect();
+    let text = fasta(&[parts.concat()], 70, "\n");
+    let genome = Genome::read(text.as_bytes(), None).unwrap();
+    let primers: Vec<Vec<Base>> = (0..4)
+        .map(|i| {
+            unit[i * 500..i * 500 + 20]
+                .iter()
+                .map(|&b| base(b))
+                .collect()
+        })
+        .collect();
+    for max_sites in [65_536, 20] {
+        let search = SiteSearch {
+            max_sites,
+            ..SiteSearch::default()
+        };
+        let plain = genome.sites(&primers, &search, None).unwrap();
+        let mut progress = vec![Progress::default(); primers.len()];
+        // Two primers are given up after a few parts, then taken up again.
+        let mut calls = 0;
+        genome
+            .sites_while(&primers, &mut progress, &search, None, |_| {
+                calls += 1;
+                vec![true, calls < 3, true, calls < 5]
+            })
+            .unwrap();
+        assert!(max_sites == 20 || !progress[1].is_complete());
+        genome
+            .sites_while(&primers, &mut progress, &search, None, |p| {
+                vec![true; p.len()]
+            })
+            .unwrap();
+        for (one, sites) in progress.iter().zip(&plain) {
+            assert!(one.is_complete());
+            assert_eq!(one.sites(), sites.as_deref());
+        }
+    }
 }
