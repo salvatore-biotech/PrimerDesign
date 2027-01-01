@@ -7,6 +7,7 @@ const SVG = "http://www.w3.org/2000/svg";
 
 let run = null; // { response, conditions, selected }
 let generation = 0;
+let reference = null; // path of the reference genome
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -39,6 +40,7 @@ function conditions() {
 async function request() {
   const file = $("library").files[0];
   const maxScore = number("library-score"); // read before the file is: it may change meanwhile
+  const chosen = reference;
   if (file && file.size > 16 * 1024 * 1024) throw "the library is larger than 16 MiB";
   return {
     probe: $("probe-on").checked
@@ -58,6 +60,7 @@ async function request() {
     product: [number("product-min"), number("product-max")],
     num_return: number("num-return"),
     targets: $("targets").value,
+    reference: chosen,
     library: file ? { fasta: await file.text(), max_score: maxScore } : null,
   };
 }
@@ -103,7 +106,8 @@ async function design(event) {
     const response = await invoke("design", { request: sent });
     if (mine !== generation) return;
     run = { response, conditions: sent.conditions, probe: sent.probe, selected: 0,
-      library: sent.library && { name: file, max_score: sent.library.max_score } };
+      library: sent.library && { name: file, max_score: sent.library.max_score },
+      reference: sent.reference && fileName(sent.reference) };
     show();
   } catch (error) {
     if (mine !== generation) return;
@@ -119,6 +123,7 @@ function show() {
   status(count
     ? `${response.id}: ${response.template.length} bp, ${count} ${count === 1 ? "pair" : "pairs"}. Positions counted from 1.`
     : `${response.id}: no pair meets the constraints.`, !count);
+  if (run.reference) $("status").textContent += ` Checked against ${run.reference}.`;
   $("warnings").replaceChildren(...response.warnings.map((w) => el("li", w)));
   const [forward, reverse, pairs] = response.explain;
   $("explain").querySelector("div").replaceChildren(
@@ -168,6 +173,9 @@ function sheetHead() {
   }
   if (run.library) {
     lines.push(`Mispriming library: ${run.library.name}, maximum score ${run.library.max_score}`);
+  }
+  if (run.reference) {
+    lines.push(`Specificity checked against ${run.reference}`);
   }
   $("sheet-head").replaceChildren(...lines.map((line) => el("div", line)));
 }
@@ -370,7 +378,7 @@ function markChanged() {
     const changed = [...group.querySelectorAll("input:not(:disabled)")]
       .some((input) => input.type === "checkbox"
         ? input.checked !== input.defaultChecked : input.value !== input.defaultValue);
-    group.classList.toggle("changed", changed);
+    group.classList.toggle("changed", changed || (group.id === "reference-group" && reference !== null));
   }
 }
 // The probe fields only count, and are only validated, when a probe is asked for.
@@ -418,6 +426,22 @@ $("library-clear").addEventListener("click", () => {
   libraryButton();
   markChanged();
 });
+const fileName = (path) => path.split(/[\\/]/).pop();
+function setReference(path) {
+  reference = path;
+  $("reference-name").textContent = path === null ? "" : fileName(path);
+  $("reference-clear").hidden = path === null;
+  markChanged();
+}
+$("reference-pick").addEventListener("click", async () => {
+  try {
+    const path = await invoke("pick_reference", {});
+    if (path !== null) setReference(path);
+  } catch (error) {
+    status(`Error: ${error}`, true);
+  }
+});
+$("reference-clear").addEventListener("click", () => setReference(null));
 $("form").addEventListener("input", markChanged);
 $("preset").addEventListener("change", markChanged);
 // A field that fails validation inside a closed group must become visible.

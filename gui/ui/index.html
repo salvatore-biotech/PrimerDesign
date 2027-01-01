@@ -42,6 +42,15 @@
       <input id="targets" class="mono" spellcheck="false">
     </details>
 
+    <details class="group" id="reference-group">
+      <summary>Reference genome</summary>
+      <p>FASTA file (.fa, .fa.gz): pairs that amplify elsewhere are dropped</p>
+      <button id="reference-pick" type="button">Choose file…</button>
+      <span id="reference-name" class="mono"></span>
+      <button id="reference-clear" type="button" hidden>Remove</button>
+      <p class="quiet">Large genomes take a while to load the first time.</p>
+    </details>
+
     <details class="group">
       <summary>Primer constraints</summary>
       <div class="row head"><span></span><span>min</span><span>opt</span><span>max</span></div>

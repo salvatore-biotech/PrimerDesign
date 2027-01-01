@@ -129,8 +129,12 @@ Allo stesso modo, un loop di 4 che inizia e finisce con G·C o C·G ha −1,0 kc
   sostituire. Il crate non è stato provato su Windows né su macOS.
 - **SNP:** la maschera riguarda le ultime N basi al 3'; per il resto del primer
   si usa `SnpSet::overlaps`.
-- **Specificità:** `ReferenceScan` confronta tutto il riferimento (adatto a
-  genomi piccoli, non al genoma umano).
+- **Specificità:** `Genome` tiene il riferimento in tre piani di bit (3 bit per
+  base, 1,1 GB per hg38) e confronta 1024 posizioni alla volta con contatori
+  verticali: ricerca esaustiva sui due filamenti, senza indice. Un sito conta con al
+  massimo 1 mismatch nelle ultime 5 basi al 3' e 3 in tutto (fino a 5). Le basi
+  ambigue non si appaiano mai; inserzioni e delezioni non sono cercate.
+  `ReferenceScan` resta nella libreria per chi deve tenere conto delle varianti.
 - L'unico `unsafe` del workspace è in `map.rs`.
 
 ## Engine (`primerdesign-engine`)
@@ -179,7 +183,12 @@ Allo stesso modo, un loop di 4 che inizia e finisce con G·C o C·G ha −1,0 kc
   non basta, `selection_optimal` è `false` (succede spesso con richieste grandi,
   per esempio `num_return = 50`). L'insieme scelto può non contenere
   la coppia singolarmente migliore.
-- **Specificità:** per singolo primer, non per amplicone fuori bersaglio.
+- **Specificità:** con un genoma si scarta la coppia che forma un amplicone non
+  voluto entro 4000 bp (F-R, F-F o R-R), il criterio di Ye et al. 2012 (Primer-BLAST,
+  doi 10.1186/1471-2105-13-134). Un solo amplicone con entrambi i primer esatti è
+  considerato il bersaglio. Un primer con oltre 65 536 siti è scartato.
+  Il default di 3 mismatch è nostro (Ye et al. ne usano fino a 5): in una ricerca
+  esaustiva su 3 Gb, 5 mismatch darebbero per caso migliaia di siti per primer.
 - **SADDLE:** funzione di badness dell'articolo (Xie et al. 2022); il
   raffreddamento lineare è una scelta nostra.
 - **Limiti:** stampo fino a 1 Mb. Il gate di memoria è misurato su 50 kb
@@ -189,7 +198,7 @@ Allo stesso modo, un loop di 4 che inizia e finisce con G·C o C·G ha −1,0 kc
 
 ```sh
 primerdesign design input.fa --num-return 5            # FASTA, JSON o Boulder-IO
-primerdesign design input.fa --reference genoma.fa     # specificità per primer
+primerdesign design input.fa --reference genoma.fa     # scarta chi amplifica altrove (anche .gz)
 primerdesign tm ACGTTGCAAGGCTAACGT --ta 55
 primerdesign thal PRIMER1 PRIMER2 --mode end3
 primerdesign mask build conteggi.txt --k 11 --out 11.list

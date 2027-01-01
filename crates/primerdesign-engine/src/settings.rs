@@ -2,6 +2,7 @@
 
 use primerdesign_core::{PrimerError, Result};
 use primerdesign_dp::DimerScoringMode;
+use primerdesign_masker::SiteSearch;
 
 /// What a primer's melting behaviour is scored on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,6 +63,10 @@ pub struct EngineSettings {
     pub rank_batch: usize,
     /// Binding sites a primer may have in the specificity reference.
     pub max_binding_sites: usize,
+    /// Which sites of the reference genome a primer is taken to bind.
+    pub site_search: SiteSearch,
+    /// Longest product of two such sites that counts as an unintended amplicon.
+    pub max_off_target_size: usize,
     /// `false` (default): hairpins and self-dimers are computed only for the
     /// primers of pairs the search reaches, and the search stops as soon as
     /// the returned set is proven best. The pairs returned are the same, unless the
@@ -134,6 +139,8 @@ impl Default for EngineSettings {
             cache_bytes: 64 << 20,
             rank_batch: 4096,
             max_binding_sites: 1,
+            site_search: SiteSearch::default(),
+            max_off_target_size: 4000,
             exhaustive_statistics: false,
         }
     }
@@ -178,6 +185,10 @@ impl EngineSettings {
         }
         if self.rank_batch == 0 || self.rank_batch > 1 << 20 {
             return Err(invalid("rank_batch", "need 1..=1048576"));
+        }
+        self.site_search.validate()?;
+        if self.max_off_target_size == 0 || self.max_off_target_size > 100_000_000 {
+            return Err(invalid("max_off_target_size", "need 1..=100000000"));
         }
         Ok(())
     }

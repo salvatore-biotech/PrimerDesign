@@ -4,10 +4,13 @@
 // No console window behind the application on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use primerdesign_gui::{Conditions, DesignRequest, DesignResponse, Details, Pair};
+use primerdesign_masker::Genome;
 use tauri_plugin_dialog::DialogExt;
 
 /// The stop flag of the latest run.
@@ -28,6 +31,43 @@ impl Current {
     }
 }
 
+/// The genome of the last run, with the path, length and modification time
+/// it was read at.
+type Loaded = (PathBuf, u64, Option<SystemTime>, Arc<Genome>);
+
+#[derive(Default)]
+struct Reference(Arc<Mutex<Option<Loaded>>>);
+
+/// The genome at `path`, read again only if the file changed. Only one is kept,
+/// and none without a path.
+fn load(
+    slot: &Mutex<Option<Loaded>>,
+    path: Option<&Path>,
+    cancel: &AtomicBool,
+) -> Result<Option<Arc<Genome>>, String> {
+    // Held while reading, so that two genomes are never loaded at once.
+    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A run already replaced must not undo what the newer one loaded.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(primerdesign_core::PrimerError::Cancelled.to_string());
+    }
+    let Some(path) = path else {
+        *slot = None;
+        return Ok(None);
+    };
+    let file = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (len, modified) = (file.len(), file.modified().ok());
+    if let Some((p, l, m, genome)) = slot.as_ref() {
+        if p == path && *l == len && *m == modified {
+            return Ok(Some(Arc::clone(genome)));
+        }
+    }
+    *slot = None; // before reading, to not hold both
+    let genome = Arc::new(Genome::open(path, Some(cancel)).map_err(|e| e.to_string())?);
+    *slot = Some((path.to_path_buf(), len, modified, Arc::clone(&genome)));
+    Ok(Some(genome))
+}
+
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -39,10 +79,31 @@ async fn blocking<T: Send + 'static>(
 #[tauri::command]
 async fn design(
     current: tauri::State<'_, Current>,
+    reference: tauri::State<'_, Reference>,
     request: DesignRequest,
 ) -> Result<DesignResponse, String> {
     let cancel = current.replace();
-    blocking(move || primerdesign_gui::design(&request, &cancel).map_err(|e| e.to_string())).await
+    let slot = Arc::clone(&reference.0);
+    blocking(move || {
+        let genome = load(&slot, request.reference.as_deref(), &cancel)?;
+        primerdesign_gui::design(&request, &cancel, genome.as_deref()).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Asks for the reference genome. Only its path goes to the window: these
+/// files are too large for it to read.
+#[tauri::command]
+async fn pick_reference(app: tauri::AppHandle) -> Result<Option<PathBuf>, String> {
+    blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("FASTA", &["fa", "fasta", "fna", "gz"])
+            .blocking_pick_file()
+            .map(|chosen| chosen.into_path().map_err(|e| e.to_string()))
+            .transpose()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -101,8 +162,14 @@ fn main() {
     let run = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Current::default())
+        .manage(Reference::default())
         .invoke_handler(tauri::generate_handler![
-            design, cancel, details, export, print
+            design,
+            cancel,
+            details,
+            export,
+            print,
+            pick_reference
         ])
         .run(tauri::generate_context!());
     if let Err(error) = run {

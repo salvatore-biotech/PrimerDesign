@@ -1,0 +1,156 @@
+//! Pair specificity against a reference genome.
+
+use primerdesign_core::{Chemistry, DesignConfig, SeqTarget};
+use primerdesign_engine::{DesignResult, Designer, EngineSettings, PrimerPair, Sites};
+use primerdesign_masker::Genome;
+
+fn random_dna(len: usize, seed: u64) -> String {
+    let mut state = seed;
+    (0..len)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            b"ACGT"[(state >> 62) as usize] as char
+        })
+        .collect()
+}
+
+fn design(template: &str, genome: &Genome, exhaustive: bool) -> DesignResult {
+    let settings = EngineSettings {
+        exhaustive_statistics: exhaustive,
+        ..EngineSettings::default()
+    };
+    let sites = Sites {
+        genome: Some(genome),
+        ..Sites::default()
+    };
+    let target = SeqTarget {
+        sequence: template.to_owned(),
+        ..SeqTarget::default()
+    };
+    Designer::new(&DesignConfig::default(), &Chemistry::default(), &settings)
+        .unwrap()
+        .design(&target, sites, None)
+        .unwrap()
+}
+
+fn genome(parts: &[&str]) -> (Genome, String) {
+    let text = parts.concat();
+    let fasta = format!(">g\n{text}\n");
+    (Genome::read(fasta.as_bytes(), None).unwrap(), text)
+}
+
+fn reverse_complement(s: &[u8]) -> Vec<u8> {
+    s.iter()
+        .rev()
+        .map(|b| match b {
+            b'A' => b'T',
+            b'C' => b'G',
+            b'G' => b'C',
+            _ => b'A',
+        })
+        .collect()
+}
+
+/// Every product of the pair, found base by base with the default criteria:
+/// 3 mismatches, 1 among the last 5 bases, 4000 bp.
+fn products(text: &str, pair: &PrimerPair) -> usize {
+    let text = text.as_bytes();
+    let (mut plus, mut minus) = (Vec::new(), Vec::new());
+    for primer in [&pair.left_sequence, &pair.right_sequence] {
+        let primer = primer.as_bytes();
+        let reverse = reverse_complement(primer);
+        for (at, window) in text.windows(primer.len()).enumerate() {
+            let binds = |wanted: &[u8], last: std::ops::Range<usize>| {
+                let differ = |i: &usize| window[*i] != wanted[*i];
+                (0..wanted.len()).filter(differ).count() <= 3 && last.filter(differ).count() <= 1
+            };
+            if binds(primer, primer.len() - 5..primer.len()) {
+                plus.push((at, primer.len()));
+            }
+            if binds(&reverse, 0..5) {
+                minus.push((at, primer.len()));
+            }
+        }
+    }
+    let mut found = 0;
+    for &(p, plus_len) in &plus {
+        for &(m, minus_len) in &minus {
+            found += usize::from(m >= p + plus_len && m + minus_len - p <= 4000);
+        }
+    }
+    found
+}
+
+fn keys(r: &DesignResult) -> Vec<(u32, u32, u8, u8, Option<bool>)> {
+    r.pairs
+        .iter()
+        .map(|p| {
+            (
+                p.left.start,
+                p.right.start,
+                p.left.len,
+                p.right.len,
+                p.in_reference,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_single_copy_template_is_found() {
+    let template = random_dna(600, 1);
+    let (g, text) = genome(&[&random_dna(100_000, 2), &template, &random_dna(100_000, 3)]);
+    let got = design(&template, &g, false);
+    assert_eq!(got.pairs.len(), 5);
+    for pair in &got.pairs {
+        assert_eq!(pair.in_reference, Some(true));
+        assert_eq!(products(&text, pair), 1);
+    }
+}
+
+#[test]
+fn pairs_avoid_a_diverged_copy() {
+    let template = random_dna(600, 1);
+    let mut copy = template[..400].to_owned().into_bytes();
+    // 2 % divergence.
+    for i in (25..copy.len()).step_by(50) {
+        copy[i] = if copy[i] == b'A' { b'C' } else { b'A' };
+    }
+    let copy = String::from_utf8(copy).unwrap();
+    let (g, text) = genome(&[
+        &random_dna(50_000, 2),
+        &template,
+        &random_dna(20_000, 4),
+        &copy,
+        &random_dna(50_000, 3),
+    ]);
+    let got = design(&template, &g, false);
+    assert!(!got.pairs.is_empty() && got.pair_stats.off_target > 0);
+    for pair in &got.pairs {
+        assert_eq!(pair.in_reference, Some(true));
+        assert_eq!(products(&text, pair), 1);
+    }
+    assert_eq!(keys(&got), keys(&design(&template, &g, true)));
+}
+
+#[test]
+fn an_exact_duplicate_leaves_no_pair() {
+    let template = random_dna(400, 1);
+    let spacer = random_dna(20_000, 2);
+    let (g, _) = genome(&[&template, &spacer, &template]);
+    let got = design(&template, &g, false);
+    assert!(got.pairs.is_empty());
+    assert!(got.pair_stats.off_target + got.pair_stats.unspecific_primers > 0);
+}
+
+#[test]
+fn a_foreign_template_is_reported_absent() {
+    let (g, _) = genome(&[&random_dna(100_000, 2)]);
+    let template = random_dna(600, 9);
+    let got = design(&template, &g, false);
+    assert_eq!(got.pairs.len(), 5);
+    assert!(got.pairs.iter().all(|p| p.in_reference == Some(false)));
+    assert_eq!(keys(&got), keys(&design(&template, &g, true)));
+}

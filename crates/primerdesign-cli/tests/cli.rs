@@ -204,6 +204,27 @@ fn reference_and_mask_reduce_the_pairs() {
     );
     assert_eq!(code(&out), 1);
 
+    // One copy, gzip or not, is the target; a foreign genome is reported.
+    let once = format!(">a\n{template}\n");
+    std::fs::write(&reference, &once).unwrap();
+    let design = |extra: &[&str]| {
+        let mut args = vec!["design", "--reference", reference.to_str().unwrap()];
+        args.extend(extra);
+        run(&args, &format!(">t\n{template}\n"))
+    };
+    let out = design(&["--max-mismatches", "2", "--max-off-target-size", "2000"]);
+    assert_eq!(code(&out), 0);
+    assert!(stdout(&out).contains("\"in_reference\":true"));
+    assert!(stdout(&out).contains("off-target pairs 0"));
+    assert!(!stdout(&out).contains("not in the reference"));
+    std::fs::write(&reference, format!(">a\n{}\n", dna(2000, 99))).unwrap();
+    let out = design(&[]);
+    assert_eq!(code(&out), 0);
+    assert!(stdout(&out).contains("\"in_reference\":false"));
+    assert!(stdout(&out).contains("not in the reference"));
+    assert_ne!(code(&design(&["--max-mismatches", "6"])), 0);
+    assert_ne!(code(&run(&["design", "--max-mismatches", "2"], "")), 0);
+
     // Every word of the template is very frequent.
     let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
     for k in [11, 16] {

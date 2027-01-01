@@ -3,6 +3,7 @@
 //!
 //! Positions crossing this boundary are 1-based and include both ends.
 
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use primerdesign_core::{
@@ -13,6 +14,7 @@ use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel, ThalScratchpad};
 use primerdesign_engine::{
     DEFAULT_MAX_LIBRARY_SCORE, Designer, EngineSettings, MisprimingLibrary, OligoStats, Sites,
 };
+use primerdesign_masker::Genome;
 use primerdesign_thermo::{DuplexThermo, Melting};
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +68,9 @@ pub struct DesignRequest {
     /// Sequences that primers and probes must not resemble.
     #[serde(default)]
     pub library: Option<LibraryRequest>,
+    /// Reference genome or transcriptome; the caller loads it.
+    #[serde(default)]
+    pub reference: Option<PathBuf>,
 }
 
 /// Constraints of the probe; the rest are the engine defaults.
@@ -290,8 +295,13 @@ fn read_library(request: &LibraryRequest) -> Result<MisprimingLibrary> {
     )
 }
 
-/// Designs primer pairs. Setting `cancel` stops the run.
-pub fn design(request: &DesignRequest, cancel: &AtomicBool) -> Result<DesignResponse> {
+/// Designs primer pairs, dropping those with unintended amplicons in `genome`.
+/// Setting `cancel` stops the run.
+pub fn design(
+    request: &DesignRequest,
+    cancel: &AtomicBool,
+    genome: Option<&Genome>,
+) -> Result<DesignResponse> {
     let (id, template) = read_template(&request.sequence)?;
     let config = DesignConfig {
         primer_len: Bounds {
@@ -340,6 +350,7 @@ pub fn design(request: &DesignRequest, cancel: &AtomicBool) -> Result<DesignResp
     let designer = Designer::new(&config, &request.conditions.chemistry(), &settings)?;
     let sites = Sites {
         library: library.as_ref(),
+        genome,
         ..Sites::default()
     };
     let result = designer.design(&target, sites, Some(cancel))?;
@@ -348,6 +359,18 @@ pub fn design(request: &DesignRequest, cancel: &AtomicBool) -> Result<DesignResp
     if !result.selection_optimal {
         warnings.push("The selected pairs may not be the best possible.".into());
     }
+    if !result.pairs.is_empty() && result.pairs.iter().all(|p| p.in_reference == Some(false)) {
+        warnings.push(
+            "The amplicons are not in the reference: wrong genome, or a cDNA split by introns?"
+                .into(),
+        );
+    }
+    let off_target = genome.map_or_else(String::new, |_| {
+        format!(
+            "off-target pairs {}, unspecific primers {}, ",
+            p.off_target, p.unspecific_primers
+        )
+    });
     Ok(DesignResponse {
         mg_mm: config
             .polymerase
@@ -361,7 +384,7 @@ pub fn design(request: &DesignRequest, cancel: &AtomicBool) -> Result<DesignResp
             explain(&result.right_stats),
             format!(
                 "considered {}, geometry {}, Tm difference {}, cross-dimer {}, no probe {}, \
-                 primers similar to library {}, valid {}",
+                 primers similar to library {}, {off_target}valid {}",
                 p.considered,
                 p.geometry,
                 p.tm_difference,

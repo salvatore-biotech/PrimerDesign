@@ -11,15 +11,18 @@ use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
-    Chemistry, DEFAULT_MAX_LIBRARY_SCORE, DesignArgs, DnaSequence, InputFormat, Mask, Masker,
-    MisprimingLibrary, OutputFormat, PrimerError, ReferenceScan, Result, SeqTarget, check,
-    chemistry, config, library, masker, read_all, reference, settle_gc_optimum, write_error,
+    Chemistry, DEFAULT_MAX_LIBRARY_SCORE, DesignArgs, DnaSequence, Genome, InputFormat, Mask,
+    Masker, MisprimingLibrary, OutputFormat, PrimerError, Result, SeqTarget, check, chemistry,
+    config, library, masker, read_all, reference, settle_gc_optimum, write_error,
 };
 use crate::{boulder, exit, exit_code, fasta};
 
 /// Most intervals of one kind read from JSON; the design limit is lower, and
 /// this one only bounds memory.
 const MAX_JSON_INTERVALS: usize = 100_000;
+
+const NOT_IN_REFERENCE: &str =
+    "The amplicons are not in the reference: wrong genome, or a cDNA split by introns?";
 
 /// A list of `[start, end]` that stops reading when it grows too long.
 #[derive(Default)]
@@ -117,6 +120,8 @@ struct Pair<'a> {
     penalty: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     probe: Option<Oligo<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    in_reference: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -189,13 +194,14 @@ fn explain_pairs(r: &DesignResult) -> String {
     let p = r.pair_stats;
     format!(
         "considered {}, geometry {}, Tm difference {}, heterodimer {}, unspecific primers {}, \
-         library primers {}, no probe {}, ok {}",
+         library primers {}, off-target pairs {}, no probe {}, ok {}",
         p.considered,
         p.geometry,
         p.tm_difference,
         p.heterodimer,
         p.unspecific_primers,
         p.library_primers,
+        p.off_target,
         p.no_probe,
         p.ok
     )
@@ -257,7 +263,7 @@ fn jobs(args: &DesignArgs, data: &[u8]) -> Result<(Vec<Job>, InputFormat)> {
 /// What stays the same for all records.
 struct Shared {
     masker: Option<Masker>,
-    reference: Option<ReferenceScan>,
+    reference: Option<Genome>,
     library: Option<MisprimingLibrary>,
 }
 
@@ -282,6 +288,12 @@ fn one(
     if let Some(temp_c) = args.max_hairpin_tm {
         settings.hairpin_limit = HairpinLimit::Celsius(temp_c);
     }
+    if let Some(mismatches) = args.max_mismatches {
+        settings.site_search.max_mismatches = mismatches;
+    }
+    if let Some(size) = args.max_off_target_size {
+        settings.max_off_target_size = size;
+    }
     let designer = Designer::new(&request.config, &request.chemistry, &settings)?;
     let mask: Option<Mask> = match &shared.masker {
         Some(m) => Some(m.mask(&DnaSequence::parse(&request.target.sequence)?)?),
@@ -290,8 +302,9 @@ fn one(
     let sites = Sites {
         mask: mask.as_ref(),
         snps: None,
-        specificity: shared.reference.as_ref().map(|r| r as _),
+        specificity: None,
         library: shared.library.as_ref(),
+        genome: shared.reference.as_ref(),
     };
     let result = designer.design(&request.target, sites, Some(cancel))?;
     Ok((result, request.target.sequence.clone()))
@@ -337,9 +350,14 @@ fn report(outcome: &Outcome) -> Report<'_> {
                         cross_dimer_dg: p.cross_dimer_dg,
                         penalty: p.penalty,
                         probe: p.probe.as_ref().map(Oligo::from),
+                        in_reference: p.in_reference,
                     }
                 })
                 .collect();
+            let absent = |p: &primerdesign_engine::PrimerPair| p.in_reference == Some(false);
+            if !result.pairs.is_empty() && result.pairs.iter().all(absent) {
+                report.warnings.push(NOT_IN_REFERENCE.into());
+            }
         }
     }
     report
@@ -486,7 +504,11 @@ pub(super) fn run(args: &DesignArgs, cancel: &AtomicBool, out: &mut dyn Write) -
             (Some(a), Some(b)) => Some(masker(a, b)?),
             _ => None,
         },
-        reference: args.reference.as_deref().map(reference).transpose()?,
+        reference: args
+            .reference
+            .as_deref()
+            .map(|path| reference(path, cancel))
+            .transpose()?,
         library: args
             .mispriming_library
             .as_deref()

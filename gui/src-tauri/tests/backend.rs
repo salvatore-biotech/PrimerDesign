@@ -41,13 +41,14 @@ fn request(preset: &str) -> DesignRequest {
         targets: "250-300".into(),
         probe: None,
         library: None,
+        reference: None,
     }
 }
 
 #[test]
 fn positions_are_one_based_and_exports_are_clean() {
     let request = request("taq");
-    let got = design(&request, &AtomicBool::new(false)).unwrap();
+    let got = design(&request, &AtomicBool::new(false), None).unwrap();
     assert_eq!(got.pairs.len(), 3);
     for p in &got.pairs {
         let [a, b] = p.left_at;
@@ -92,12 +93,12 @@ fn bad_input_and_cancellation_are_errors() {
     for targets in ["0-5", "9-2", "x"] {
         let mut r = request("q5");
         r.targets = targets.into();
-        assert!(design(&r, &go).is_err(), "{targets}");
+        assert!(design(&r, &go, None).is_err(), "{targets}");
     }
-    let q5 = design(&request("q5"), &go).unwrap();
+    let q5 = design(&request("q5"), &go, None).unwrap();
     assert!(q5.mg_mm != 1.5 && !q5.pairs.is_empty());
-    assert!(design(&request("other"), &go).is_err());
-    assert!(design(&request("taq"), &AtomicBool::new(true)).is_err());
+    assert!(design(&request("other"), &go, None).is_err());
+    assert!(design(&request("taq"), &AtomicBool::new(true), None).is_err());
 }
 
 #[test]
@@ -108,7 +109,7 @@ fn probes_and_the_mispriming_library_reach_the_engine() {
         tm: [62.0, 68.0, 74.0],
         dna_nm: None,
     });
-    let got = design(&request, &AtomicBool::new(false)).unwrap();
+    let got = design(&request, &AtomicBool::new(false), None).unwrap();
     let pair = &got.pairs[0];
     let probe = pair.probe.as_ref().unwrap();
     let [a, b] = probe.at;
@@ -142,14 +143,14 @@ fn probes_and_the_mispriming_library_reach_the_engine() {
         fasta: format!(">repeat\n{first}\n"),
         max_score: None,
     });
-    let screened = design(&request, &AtomicBool::new(false)).unwrap();
+    let screened = design(&request, &AtomicBool::new(false), None).unwrap();
     assert!(screened.pairs.iter().all(|p| p.left != first));
 
     request.library = Some(LibraryRequest {
         fasta: "ACGT".into(),
         max_score: None,
     });
-    assert!(design(&request, &AtomicBool::new(false)).is_err());
+    assert!(design(&request, &AtomicBool::new(false), None).is_err());
 }
 
 #[test]
@@ -158,12 +159,39 @@ fn the_tm_difference_limit_is_enforced() {
     request.targets = String::new();
     for limit in [3.0, 0.2] {
         request.max_tm_difference = limit;
-        let got = design(&request, &AtomicBool::new(false)).unwrap();
+        let got = design(&request, &AtomicBool::new(false), None).unwrap();
         assert!(!got.pairs.is_empty(), "{limit}");
         for p in &got.pairs {
             assert!((p.tm[0] - p.tm[1]).abs() <= limit + 1e-4, "{:?}", p.tm);
         }
     }
     request.max_tm_difference = -1.0;
-    assert!(design(&request, &AtomicBool::new(false)).is_err());
+    assert!(design(&request, &AtomicBool::new(false), None).is_err());
+}
+
+#[test]
+fn a_reference_checks_the_pairs() {
+    let mut request = request("taq");
+    let go = AtomicBool::new(false);
+    let run = |fasta: String, request: &DesignRequest| {
+        let genome = primerdesign_masker::Genome::read(fasta.as_bytes(), None).unwrap();
+        design(request, &go, Some(&genome)).unwrap()
+    };
+    let own = run(request.sequence.clone(), &request);
+    assert!(!own.pairs.is_empty());
+    assert!(own.explain[2].contains("off-target pairs 0"));
+    assert!(
+        !own.warnings
+            .iter()
+            .any(|w| w.contains("not in the reference"))
+    );
+    let foreign = run(format!(">other\n{}\n", dna(2000, 77)), &request);
+    assert!(
+        foreign
+            .warnings
+            .iter()
+            .any(|w| w.contains("not in the reference"))
+    );
+    request.targets.clear();
+    assert!(!run(request.sequence.clone(), &request).pairs.is_empty());
 }

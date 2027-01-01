@@ -3,10 +3,12 @@
 //! - [`KmerList`]: sorted k-mer frequency lists, memory mapped.
 //! - [`Masker`]: the logistic PCR failure model of Kõressaar et al. (2018).
 //! - [`SnpSet`]: known variant positions.
-//! - [`SpecificityChecker`]: off-target binding sites.
+//! - [`SpecificityChecker`]: off-target binding sites in small references.
+//! - [`Genome`]: binding sites and amplicons in whole genomes.
 //!
 //! The only `unsafe` code of the workspace is the memory mapping in `map`.
 
+mod genome;
 mod list;
 #[allow(unsafe_code)]
 mod map;
@@ -17,6 +19,7 @@ mod snp;
 mod specificity;
 mod word;
 
+pub use genome::{Amplicon, Genome, Site, SiteSearch, THREE_PRIME};
 pub use list::{KmerList, read_counts, write_list};
 pub use mask::{Mask, MaskExtent, Masker};
 pub use model::FailureModel;

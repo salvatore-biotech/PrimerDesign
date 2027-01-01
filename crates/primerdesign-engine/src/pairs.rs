@@ -8,7 +8,7 @@ use primerdesign_core::{
     Base, Chemistry, DesignConfig, NormalizedTarget, PrimerError, Result, SeqTarget, Warning,
 };
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel};
-use primerdesign_masker::{Mask, SnpSet, SpecificityChecker};
+use primerdesign_masker::{Genome, Mask, Site, SnpSet, SpecificityChecker};
 use rayon::prelude::*;
 
 use crate::cache::{CompactPairEval, PairCache};
@@ -61,6 +61,8 @@ const MAX_RANKED: usize = 1 << 18;
 /// the answer is usually within a few dozen pairs.
 const LAZY_RANKED: usize = 256;
 const LAZY_BATCH: usize = 8;
+/// Largest batch with a reference genome, whose scan dwarfs the other checks.
+const GENOME_BATCH: usize = 16;
 /// Forward primers ranked between two tests of the bound.
 const CHUNK: usize = 512;
 
@@ -75,6 +77,9 @@ pub struct Sites<'a> {
     pub specificity: Option<&'a dyn SpecificityChecker>,
     /// Sequences that primers and probes must not resemble.
     pub library: Option<&'a MisprimingLibrary>,
+    /// Reference in which a pair must amplify nothing unintended. Primers
+    /// must then be 6 to 64 nt long.
+    pub genome: Option<&'a Genome>,
 }
 
 /// A designed pair.
@@ -98,6 +103,9 @@ pub struct PrimerPair {
     pub penalty: f64,
     /// Probe inside the amplicon, if one was asked for.
     pub probe: Option<Probe>,
+    /// Whether the reference genome holds the intended amplicon, both primers
+    /// matching exactly; `None` without a reference.
+    pub in_reference: Option<bool>,
 }
 
 /// What happened to pairs. With `exhaustive_statistics`, geometry and Tm
@@ -116,6 +124,9 @@ pub struct PairStats {
     /// Examined primers (distinct sequences, not pairs) with too many binding
     /// sites. Their pairs are dropped.
     pub unspecific_primers: u64,
+    /// Examined pairs rejected for an unintended amplicon in the reference
+    /// genome.
+    pub off_target: u64,
     /// Pairs whose amplicon holds no acceptable probe.
     pub no_probe: u64,
     /// Examined primers (distinct sequences) rejected by the mispriming
@@ -285,6 +296,10 @@ impl Annotations {
 /// Which primers are specific, by sequence identifier: left and right.
 type Specific = [HashMap<u32, bool>; 2];
 
+/// Sites in the reference genome by sequence identifier, left and right;
+/// `None` for a primer with too many.
+type GenomeSites = [HashMap<u32, Option<Vec<Site>>>; 2];
+
 struct Run<'a> {
     annotations: Annotations,
     designer: &'a Designer,
@@ -390,6 +405,13 @@ impl Designer {
                 ),
             });
         }
+        let lengths = &self.config.primer_len;
+        if sites.genome.is_some() && (lengths.min < 6 || lengths.max > 64) {
+            return Err(PrimerError::InvalidParameter {
+                name: "primer_len",
+                reason: "must be within 6..=64 with a reference genome".into(),
+            });
+        }
         let normalized = target.normalize(&self.config)?;
         let template: Vec<Base> = normalized
             .sequence
@@ -480,7 +502,12 @@ impl Designer {
             cancel,
         };
         run.assign_sequence_ids();
-        let pool = run.pool(sites.specificity, sites.library, &mut result.pair_stats)?;
+        let pool = run.pool(
+            sites.specificity,
+            sites.library,
+            sites.genome,
+            &mut result.pair_stats,
+        )?;
         if !self.settings.exhaustive_statistics {
             let stats = [&mut result.left_stats, &mut result.right_stats];
             for (stats, checked) in stats.into_iter().zip(&run.checked) {
@@ -908,12 +935,85 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Looks up in `genome`, in one scan, the primers of `pairs` not yet
+    /// looked up, and marks unspecific those with too many sites or which
+    /// amplify on their own.
+    fn scan_genome(
+        &self,
+        genome: &Genome,
+        pairs: &[Ranked],
+        found: &mut GenomeSites,
+        known: &mut Specific,
+        stats: &mut PairStats,
+    ) -> Result<()> {
+        let settings = &self.designer.settings;
+        let mut queued = [HashSet::new(), HashSet::new()];
+        let mut new = Vec::new();
+        let mut primers = Vec::new();
+        for &item in pairs {
+            let (a, b) = self.sequences(item);
+            let ids = [
+                self.lefts[item.left as usize].sequence_id,
+                self.rights[item.right as usize].sequence_id,
+            ];
+            for (side, (id, primer)) in ids.into_iter().zip([a, b]).enumerate() {
+                if !found[side].contains_key(&id) && queued[side].insert(id) {
+                    new.push((side, id));
+                    primers.push(primer);
+                }
+            }
+        }
+        if primers.is_empty() {
+            return Ok(());
+        }
+        let answers = genome.sites(&primers, &settings.site_search, self.cancel)?;
+        for (((side, id), primer), sites) in new.into_iter().zip(primers).zip(answers) {
+            let len = primer.len();
+            let unspecific = sites.as_ref().is_none_or(|s| {
+                let max = settings.max_off_target_size;
+                !genome.amplicons(len, s, len, s, max, 1).is_empty()
+            });
+            if unspecific {
+                stats.unspecific_primers += 1;
+                known[side].insert(id, false);
+            }
+            found[side].insert(id, if unspecific { None } else { sites });
+        }
+        Ok(())
+    }
+
+    /// Whether the intended amplicon of `item` is in the reference, or `None`
+    /// if the pair would amplify something else too.
+    fn amplifies_only_target(
+        &self,
+        genome: &Genome,
+        item: Ranked,
+        found: &GenomeSites,
+    ) -> Option<bool> {
+        let left = self.lefts[item.left as usize];
+        let right = self.rights[item.right as usize];
+        let a = found[0].get(&left.sequence_id)?.as_ref()?;
+        let b = found[1].get(&right.sequence_id)?.as_ref()?;
+        // The intended product may be longer than the limit for the others.
+        let max = (self.designer.settings.max_off_target_size)
+            .max(right.range().end.saturating_sub(left.range().start));
+        // One exact product is the intended one: a second one of any kind
+        // rejects the pair, so two are enough to look for.
+        let products = genome.amplicons(left.range().len(), a, right.range().len(), b, max, 2);
+        match products.as_slice() {
+            [] => Some(false),
+            [only] if only.perfect => Some(true),
+            _ => None,
+        }
+    }
+
     /// The best `pool_size` valid pairs, in order of penalty, followed, if those
     /// cannot supply `num_return` compatible ones, by the next ones that do.
     fn pool(
         &mut self,
         checker: Option<&dyn SpecificityChecker>,
         library: Option<&MisprimingLibrary>,
+        genome: Option<&Genome>,
         stats: &mut PairStats,
     ) -> Result<Vec<PrimerPair>> {
         let settings = &self.designer.settings;
@@ -927,7 +1027,13 @@ impl Run<'_> {
         } else {
             settings.rank_batch
         };
-        let mut step = if lazy { LAZY_BATCH } else { BATCH };
+        let largest = if genome.is_some() {
+            GENOME_BATCH
+        } else {
+            BATCH
+        };
+        let mut step = if lazy { LAZY_BATCH } else { largest };
+        let mut found = GenomeSites::default();
         let mut cache = PairCache::with_budget(settings.cache_bytes);
         let mut known = Specific::default();
         let mut pool = Vec::new();
@@ -950,7 +1056,7 @@ impl Run<'_> {
             while start < ordered.len() {
                 let batch = &ordered[start..ordered.len().min(start + step)];
                 start += batch.len();
-                step = (step * 2).min(BATCH);
+                step = (step * 2).min(largest);
                 check_cancel(self.cancel)?;
                 self.check_structures(batch)?;
                 let passing: Vec<Ranked> = batch
@@ -997,6 +1103,22 @@ impl Run<'_> {
                     .zip(computed)
                     .map(|(p, value)| ((p.left, p.right), value))
                     .collect();
+                // The dearest check last, on the pairs still standing.
+                if let Some(genome) = genome {
+                    let viable: Vec<Ranked> = open
+                        .iter()
+                        .copied()
+                        .filter(|p| {
+                            let (left, right) = ids(p);
+                            fresh
+                                .get(&(p.left, p.right))
+                                .copied()
+                                .or_else(|| cache.get(left, right))
+                                .is_some_and(|eval| eval.flags == 0)
+                        })
+                        .collect();
+                    self.scan_genome(genome, &viable, &mut found, &mut known, stats)?;
+                }
                 for item in open {
                     let (left, right) = ids(&item);
                     let Some(eval) = fresh
@@ -1014,6 +1136,20 @@ impl Run<'_> {
                     if topping.as_ref().is_some_and(|g| !g.takes(self.ends(item))) {
                         continue;
                     }
+                    let mut in_reference = None;
+                    if let Some(genome) = genome {
+                        // The scan may have ruled out a primer of this batch.
+                        if known[0].get(&left) == Some(&false)
+                            || known[1].get(&right) == Some(&false)
+                        {
+                            continue;
+                        }
+                        in_reference = self.amplifies_only_target(genome, item, &found);
+                        if in_reference.is_none() {
+                            stats.off_target += 1;
+                            continue;
+                        }
+                    }
                     let (a, b) = self.sequences(item);
                     let probe = if self.probes.is_some() {
                         check_cancel(self.cancel)?;
@@ -1029,6 +1165,7 @@ impl Run<'_> {
                     stats.ok += 1;
                     let mut pair = self.pair(item, &a, &b, eval)?;
                     pair.probe = probe;
+                    pair.in_reference = in_reference;
                     pool.push(pair);
                     if let Some(greedy) = &mut topping {
                         greedy.push(self.ends(item));
@@ -1095,6 +1232,7 @@ impl Run<'_> {
             cross_dimer_dg: f64::from(eval.dg),
             penalty: item.penalty,
             probe: None,
+            in_reference: None,
         })
     }
 

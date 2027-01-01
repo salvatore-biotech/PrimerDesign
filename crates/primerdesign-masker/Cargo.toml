@@ -9,8 +9,12 @@ license.workspace = true
 [dependencies]
 memmap2.workspace = true
 primerdesign-core.workspace = true
+rayon.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
+rayon.workspace = true
 proptest.workspace = true
 
 # Not inherited from the workspace: `forbid` cannot be lifted for the one

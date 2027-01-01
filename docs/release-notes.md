@@ -1,10 +1,8 @@
-New primer settings and a one-tick start for qPCR.
+Primers that are unique in the genome, and a new icon.
 
-- **GC clamp** (default 1), **Max poly-X** (default 4, it was a hidden 5) and **optimal GC %** (default 50) under *Primer constraints*, together with the largest Tm difference within a pair.
-- **qPCR settings:** one tick fills in starting values for qPCR. Adapt Mg²⁺, salts and dNTP to your master mix.
-- The same settings on the command line (`--gc-clamp`, `--max-poly-x`, `--opt-gc`, `--max-tm-difference`, `--qpcr`). The first three are also in Python and WebAssembly.
-
-With the new defaults the same template can give different primers than version 0.1.0. To get closer to the old behaviour set GC clamp to 0 and Max poly-X to 5.
+- **Reference genome:** choose a FASTA file (`.fa` or `.fa.gz`) and pairs that could amplify anything else in it are dropped, after the criterion of Primer-BLAST ([Ye et al. 2012](https://doi.org/10.1186/1471-2105-13-134)). Every position on both strands is compared, without an index. The whole human genome takes about 15 s the first time and 1.1 GB of memory (4 cores); later designs skip the loading.
+- On the command line: `--reference genome.fa.gz`, with `--max-mismatches` and `--max-off-target-size`.
+- The app has the PrimerDesign logo as its icon.
 
 Download one file under **Assets** and open it:
 

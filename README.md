@@ -125,6 +125,17 @@ margin is small. Both tools still have errors of several degrees.
   ([Ke et al. 2025](https://doi.org/10.1038/s41467-025-60455-4)): +1.0 kcal/mol
   for special tetraloops closed by A·T, −1.0 kcal/mol for loops whose first and
   last bases are G·C or C·G.
+- **Unique in the genome.** Good thermodynamics do not make a primer pair unique.
+  Give a reference FASTA (`--reference`, or *Reference genome* in the app) and
+  every pair that could amplify something else is dropped, the criterion of
+  Primer-BLAST ([Ye et al. 2012](https://doi.org/10.1186/1471-2105-13-134)): a
+  site counts when it has at most 1 mismatch in the last 5 bases at the 3' end and
+  at most 3 in all (`--max-mismatches`, up to 5), and a pair is dropped when two
+  such sites, of either primer, face each other within 4000 bp. The search
+  compares every position on both strands, so it cannot miss a site, and needs no
+  index: on the whole human genome (hg38, 3.1 Gb) a design takes about 15 s, file
+  reading included, with 1.1 GB of memory on 4 cores; on *E. coli* 0.04 s. Primer3
+  does not search a genome.
 - **Other published methods:** DMSO correction after
   [von Ahsen et al. 2001](https://doi.org/10.1093/clinchem/47.11.1956), repeat
   masking after [Kõressaar et al. 2018](https://doi.org/10.1093/bioinformatics/bty036),
@@ -178,7 +189,7 @@ primerdesign design template.fa --qpcr                  # qPCR starting values, 
 primerdesign design template.fa --gc-clamp 2 --max-poly-x 3 --opt-gc 50
 primerdesign design template.fa --probe                 # primers and qPCR probe
 primerdesign design template.fa --mispriming-library repeats.fa
-primerdesign design template.fa --reference genome.fa   # per-primer specificity
+primerdesign design template.fa --reference genome.fa.gz # drop pairs that amplify elsewhere
 primerdesign tm ACGTTGCAAGGCTAACGT --ta 55
 primerdesign thal PRIMER1 PRIMER2 --mode end3           # dimers and hairpins
 primerdesign melt SEQUENCE --from 70 --to 100 --step 0.5
@@ -245,7 +256,7 @@ cd gui/src-tauri && cargo run --release
 | `primerdesign-core` | Sequences, targets, chemistry, settings |
 | `primerdesign-thermo` | Nearest-neighbor duplexes, salt and cosolvent corrections, melting curves |
 | `primerdesign-dp` | Hairpins and dimers with bulges, internal loops and multiloops |
-| `primerdesign-masker` | k-mer repeat masking, SNPs, reference specificity |
+| `primerdesign-masker` | k-mer repeat masking, SNPs, off-target amplicons in a genome |
 | `primerdesign-engine` | Candidate and pair selection; SADDLE multiplex optimization (library only) |
 | `primerdesign-cli` | The `primerdesign` command |
 | `primerdesign-bindings` | Python and WebAssembly |
@@ -265,6 +276,7 @@ cargo bench -p primerdesign-benchmarks
 - Owczarzy R. et al. (2008). [*Biochemistry* 47:5336](https://doi.org/10.1021/bi702363u).
 - von Ahsen N. et al. (2001). [*Clin. Chem.* 47:1956](https://doi.org/10.1093/clinchem/47.11.1956).
 - Kõressaar T. et al. (2018). [*Bioinformatics* 34:1937](https://doi.org/10.1093/bioinformatics/bty036).
+- Ye J. et al. (2012). [*BMC Bioinformatics* 13:134](https://doi.org/10.1186/1471-2105-13-134) (Primer-BLAST).
 - Smith T.F. & Waterman M.S. (1981). [*J. Mol. Biol.* 147:195](https://doi.org/10.1016/0022-2836(81)90087-5).
 - Xie N.G. et al. (2022). [*Nat. Commun.* 13:1881](https://doi.org/10.1038/s41467-022-29500-4).
 - Untergasser A. et al. (2012). [*Nucleic Acids Res.* 40:e115](https://doi.org/10.1093/nar/gks596) (Primer3).
@@ -312,8 +324,11 @@ project is dual licensed as above, without additional terms.
 - **No G·T pairs** inside helices, so structures that rely on them are missed.
 - **Bench data** cover one annealing temperature (60 °C) and primers that had
   already passed their authors' design rules.
-- **Specificity** looks at single primers, not off-target amplicons, and scans the
-  whole reference: fine for small genomes, not for the human genome.
+- **Genome check:** sites with insertions or deletions are not searched. Primer-BLAST
+  counts up to 5 mismatches; the default here is 3, because in an exhaustive search
+  of a human-sized genome 5 would reject nearly every pair by chance. In a
+  transcriptome, splice variants of the same gene count as unintended products: use
+  the genome, or one transcript per gene.
 - **Not compared with experiments:** melting curves.
 - **Approximations:** with only a trace of free Mg²⁺ the Tm is about 1.5 °C below
   the value without Mg²⁺; the Q5 and Phusion presets do not reproduce the NEB

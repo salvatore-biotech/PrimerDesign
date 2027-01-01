@@ -12,8 +12,7 @@ use primerdesign_core::{
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel, ThalScratchpad};
 use primerdesign_engine::{DEFAULT_MAX_LIBRARY_SCORE, MisprimingLibrary};
 use primerdesign_masker::{
-    FailureModel, KmerList, Mask, MaskExtent, Masker, ReferenceScan, SnpSet, read_counts,
-    write_list,
+    FailureModel, Genome, KmerList, Mask, MaskExtent, Masker, read_counts, write_list,
 };
 use primerdesign_thermo::{DuplexThermo, Melting};
 
@@ -25,12 +24,6 @@ use crate::{Cli, exit, fasta};
 
 mod design;
 
-/// Mismatches tolerated, and 3' bases that must match, at an off-target site.
-const MAX_MISMATCHES: u8 = 2;
-const EXACT_3_PRIME: usize = 5;
-/// Largest reference, per sequence and in all. `ReferenceScan` reads all of it
-/// for every primer, so it suits small genomes and single chromosomes.
-const MAX_REFERENCE: usize = 1 << 30;
 /// Most temperatures in one melting curve.
 const MAX_POINTS: usize = 10_000;
 
@@ -270,22 +263,13 @@ fn melt(args: &MeltArgs, cancel: &AtomicBool, out: &mut dyn Write) -> Result<u8>
     Ok(exit::OK)
 }
 
-fn reference(path: &Path) -> Result<ReferenceScan> {
-    let mut scan = ReferenceScan::new(MAX_MISMATCHES, EXACT_3_PRIME)?;
-    for (_, sequence) in fasta::parse_with_limits(
-        open(path)?,
-        MAX_REFERENCE,
-        MAX_REFERENCE + (MAX_REFERENCE >> 4),
-    )? {
-        let parsed = DnaSequence::parse(&sequence)?;
-        let bases: Vec<Base> = parsed
-            .codes()
-            .iter()
-            .map(|c| c.concrete().unwrap_or(Base::N))
-            .collect();
-        scan.add(bases, SnpSet::default())?;
+/// The reference genome, `-` for standard input.
+fn reference(path: &Path, cancel: &AtomicBool) -> Result<Genome> {
+    if path == Path::new("-") {
+        Genome::read(std::io::stdin().lock(), Some(cancel))
+    } else {
+        Genome::open(path, Some(cancel))
     }
-    Ok(scan)
 }
 
 /// The command line settings. A GC optimum that was not given is left at its

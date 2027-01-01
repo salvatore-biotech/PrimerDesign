@@ -230,9 +230,15 @@ pub(crate) struct DesignArgs {
     /// Largest accepted alignment score against the library.
     #[arg(long, value_parser = finite, requires = "mispriming_library")]
     pub max_library_score: Option<f64>,
-    /// Text of the reference for specificity, FASTA.
+    /// Reference genome or transcriptome, FASTA (.gz accepted): drop pairs with unintended amplicons.
     #[arg(long)]
     pub reference: Option<PathBuf>,
+    /// Most mismatches at which a primer is still taken to bind [default: 3].
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=5), requires = "reference")]
+    pub max_mismatches: Option<u8>,
+    /// Longest unintended amplicon that drops a pair, in bp [default: 4000].
+    #[arg(long, requires = "reference")]
+    pub max_off_target_size: Option<usize>,
     /// 11-mer list for repeat masking (needs --list16).
     #[arg(long, requires = "list16")]
     pub list11: Option<PathBuf>,
