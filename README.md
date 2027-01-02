@@ -14,6 +14,8 @@ WebAssembly and the desktop.**
 ![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange)
 ![Status: early release](https://img.shields.io/badge/status-0.1%20early-yellow)
 
+Website: [salvatore-biotech.online](https://salvatore-biotech.online)
+
 PrimerDesign is a clean-room implementation written from the scientific
 literature (some parameter tables were transcribed via seqfold, MIT). It contains
 no Primer3 code or data, and you can use it under a permissive license, also
