@@ -42,6 +42,30 @@
       <input id="targets" class="mono" spellcheck="false">
     </details>
 
+    <details class="group" id="junction-group">
+      <summary>Exon junctions (mRNA)</summary>
+      <label for="junction-mode">Keep genomic DNA from amplifying</label>
+      <select id="junction-mode">
+        <option value="off">Off</option>
+        <option value="span">A primer spans a junction (best for qPCR)</option>
+        <option value="intron">Long intron between the primers</option>
+      </select>
+      <div id="junction-fields">
+        <label for="junctions">Transcript or junctions</label>
+        <input id="junctions" class="mono" spellcheck="false" placeholder="From the FASTA header"
+          title="An accession (NM_004994.3, ENST00000372330), or for each junction the last base of the exon and the intron length: 157:801, 390:384">
+        <p><button id="annotation-pick" type="button">Use a GFF3 or GenBank file…</button></p>
+        <p id="annotation-file" hidden><span id="annotation-name" class="mono"></span>
+          <button id="annotation-clear" type="button" class="link">Remove</button></p>
+        <div id="intron-fields">
+          <label for="min-intron">Shortest intron (bp)</label>
+          <input id="min-intron" type="number" value="1000" min="1" required>
+          <p class="quiet">Weaker than a junction primer: a fast polymerase can cross a short intron.</p>
+        </div>
+        <p class="quiet">Accessions are looked up at NCBI or Ensembl; the sequence is not sent.</p>
+      </div>
+    </details>
+
     <details class="group" id="reference-group">
       <summary>Reference genome</summary>
       <label for="reference-kind">Drop pairs that amplify elsewhere in</label>

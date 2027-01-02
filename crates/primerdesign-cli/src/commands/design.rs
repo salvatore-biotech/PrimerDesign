@@ -3,10 +3,12 @@
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
-use primerdesign_core::QPCR_MAX_TM_DIFFERENCE;
+use primerdesign_core::{Junction, QPCR_MAX_TM_DIFFERENCE};
 use primerdesign_engine::{
-    DesignResult, Designer, EngineSettings, HairpinLimit, OligoStats, Probe, Quality, Sites,
+    DesignResult, Designer, EngineSettings, HairpinLimit, JunctionSite, JunctionUse, OligoStats,
+    Probe, Quality, Sites,
 };
+use primerdesign_masker::{accession, check_length, missing, open_annotation};
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -24,22 +26,27 @@ const MAX_JSON_INTERVALS: usize = 100_000;
 const NOT_IN_REFERENCE: &str =
     "The amplicons are not in the reference: wrong genome, or a cDNA split by introns?";
 
-/// A list of `[start, end]` that stops reading when it grows too long.
-#[derive(Default)]
-struct Intervals(Vec<(usize, usize)>);
+/// A JSON list that stops reading when it grows too long.
+struct Capped<T>(Vec<T>);
 
-impl<'de> Deserialize<'de> for Intervals {
+impl<T> Default for Capped<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Capped<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct Capped;
-        impl<'de> Visitor<'de> for Capped {
-            type Value = Intervals;
+        struct Items<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Items<T> {
+            type Value = Capped<T>;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a list of [start, end]")
+                f.write_str("a list of pairs")
             }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut seq: A,
-            ) -> std::result::Result<Intervals, A::Error> {
+            ) -> std::result::Result<Capped<T>, A::Error> {
                 let mut list = Vec::new();
                 while let Some(item) = seq.next_element()? {
                     if list.len() == MAX_JSON_INTERVALS {
@@ -47,12 +54,15 @@ impl<'de> Deserialize<'de> for Intervals {
                     }
                     list.push(item);
                 }
-                Ok(Intervals(list))
+                Ok(Capped(list))
             }
         }
-        deserializer.deserialize_seq(Capped)
+        deserializer.deserialize_seq(Items(std::marker::PhantomData))
     }
 }
+
+/// `[start, end]` items.
+type Intervals = Capped<(usize, usize)>;
 
 /// One template of JSON input; coordinates are 0-based, end excluded.
 #[derive(Deserialize)]
@@ -68,6 +78,9 @@ struct JsonTarget {
     excluded: Intervals,
     #[serde(default)]
     introns: Intervals,
+    /// `[position, intron length or null]`.
+    #[serde(default)]
+    junctions: Capped<(usize, Option<usize>)>,
 }
 
 impl From<JsonTarget> for SeqTarget {
@@ -80,6 +93,15 @@ impl From<JsonTarget> for SeqTarget {
             targets: ranges(t.targets),
             excluded: ranges(t.excluded),
             introns: ranges(t.introns),
+            junctions: t
+                .junctions
+                .0
+                .into_iter()
+                .map(|(position, intron_len)| Junction {
+                    position,
+                    intron_len,
+                })
+                .collect(),
         }
     }
 }
@@ -122,6 +144,41 @@ struct Pair<'a> {
     probe: Option<Oligo<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     in_reference: Option<bool>,
+    /// Only for records that have junctions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    junctions: Option<Vec<Covered>>,
+}
+
+#[derive(Serialize)]
+struct Covered {
+    position: usize,
+    intron_length: Option<usize>,
+    covered_by: &'static str,
+}
+
+impl From<&JunctionUse> for Covered {
+    fn from(used: &JunctionUse) -> Self {
+        Self {
+            position: used.junction.position,
+            intron_length: used.junction.intron_len,
+            covered_by: match used.by {
+                JunctionSite::Left => "left",
+                JunctionSite::Right => "right",
+                JunctionSite::Between => "amplicon",
+            },
+        }
+    }
+}
+
+/// `left:157:801;amplicon:390:?`, with positions moved by `shift`.
+fn listed(junctions: &[Covered], shift: impl Fn(usize) -> usize) -> String {
+    let one = |c: &Covered| {
+        let intron = c
+            .intron_length
+            .map_or_else(|| "?".to_owned(), |l| l.to_string());
+        format!("{}:{}:{intron}", c.covered_by, shift(c.position))
+    };
+    junctions.iter().map(one).collect::<Vec<_>>().join(";")
 }
 
 #[derive(Serialize)]
@@ -166,14 +223,26 @@ struct Outcome {
     id: String,
     first_base: usize,
     warnings: Vec<String>,
+    /// Whether the record has junctions, and whether they are asked for.
+    junctions: bool,
+    rule: bool,
     result: Result<(DesignResult, String)>,
+}
+
+/// A counter only a junction rule raises, shown when it did.
+fn junction_count(count: u64) -> String {
+    if count == 0 {
+        String::new()
+    } else {
+        format!(", junction {count}")
+    }
 }
 
 fn explain(s: &OligoStats) -> String {
     format!(
         "considered {}, excluded region {}, ambiguous {}, GC {}, GC clamp {}, 3' G/C {}, poly-X {}, \
          Tm {}, masked {}, SNP {}, 3' stability {}, self complementarity {}, hairpin {}, homodimer {}, \
-         ok {}, not needed {}",
+         ok {}, not needed {}{}",
         s.considered,
         s.excluded_region,
         s.ambiguous,
@@ -189,7 +258,8 @@ fn explain(s: &OligoStats) -> String {
         s.hairpin,
         s.homodimer,
         s.ok,
-        s.unchecked
+        s.unchecked,
+        junction_count(s.junction)
     )
 }
 
@@ -197,7 +267,7 @@ fn explain_pairs(r: &DesignResult) -> String {
     let p = r.pair_stats;
     format!(
         "considered {}, geometry {}, Tm difference {}, heterodimer {}, unspecific primers {}, \
-         library primers {}, off-target pairs {}, no probe {}, ok {}",
+         library primers {}, off-target pairs {}, no probe {}, ok {}{}",
         p.considered,
         p.geometry,
         p.tm_difference,
@@ -206,7 +276,8 @@ fn explain_pairs(r: &DesignResult) -> String {
         p.library_primers,
         p.off_target,
         p.no_probe,
-        p.ok
+        p.ok,
+        junction_count(p.junction)
     )
 }
 
@@ -261,6 +332,42 @@ fn jobs(args: &DesignArgs, data: &[u8]) -> Result<(Vec<Job>, InputFormat)> {
             .collect(),
     };
     Ok((jobs, format))
+}
+
+/// Gives every record without junctions of its own those of its transcript,
+/// reading the annotation once. A record whose transcript is not there, or does
+/// not have its length, fails alone.
+fn annotate(jobs: &mut [Job], path: &std::path::Path, cancel: &AtomicBool) -> Result<()> {
+    let bare = |job: &Job| {
+        job.request
+            .as_ref()
+            .is_ok_and(|r| r.target.junctions.is_empty())
+    };
+    let wanted: Vec<&str> = jobs
+        .iter()
+        .filter(|job| bare(job))
+        .map(|job| accession(&job.id))
+        .collect();
+    let found = open_annotation(path, &wanted, Some(cancel))?;
+    for job in jobs.iter_mut().filter(|job| bare(job)) {
+        let name = accession(&job.id);
+        let checked = found
+            .get(name)
+            .ok_or_else(|| missing(name))
+            .and_then(|transcript| {
+                let sequence = job.request.as_ref().map_or("", |r| &r.target.sequence);
+                check_length(transcript, sequence)?;
+                Ok(transcript)
+            });
+        match (checked, &mut job.request) {
+            (Ok(transcript), Ok(request)) => {
+                request.target.junctions.clone_from(&transcript.junctions);
+            }
+            (Err(error), request) => *request = Err(error),
+            (Ok(_), Err(_)) => {}
+        }
+    }
+    Ok(())
 }
 
 /// What stays the same for all records.
@@ -358,11 +465,15 @@ fn report(outcome: &Outcome) -> Report<'_> {
                         penalty: p.penalty,
                         probe: p.probe.as_ref().map(Oligo::from),
                         in_reference: p.in_reference,
+                        junctions: outcome
+                            .junctions
+                            .then(|| p.junctions.iter().map(Covered::from).collect()),
                     }
                 })
                 .collect();
             let absent = |p: &primerdesign_engine::PrimerPair| p.in_reference == Some(false);
-            if !result.pairs.is_empty() && result.pairs.iter().all(absent) {
+            // With a junction rule that is the expected place for a cDNA.
+            if !outcome.rule && !result.pairs.is_empty() && result.pairs.iter().all(absent) {
                 report.warnings.push(NOT_IN_REFERENCE.into());
             }
         }
@@ -443,6 +554,11 @@ fn write_boulder(out: &mut dyn Write, outcome: &Outcome) -> std::io::Result<()> 
         writeln!(out, "PRIMER_LEFT_{i}_TM={:.3}", p.left.tm_c)?;
         writeln!(out, "PRIMER_RIGHT_{i}_TM={:.3}", p.right.tm_c)?;
         writeln!(out, "PRIMER_PAIR_{i}_PRODUCT_SIZE={}", p.product_size)?;
+        if let Some(junctions) = &p.junctions {
+            // As in the input: the index of the base before the junction.
+            let text = listed(junctions, |p| p.saturating_sub(1) + base);
+            writeln!(out, "PRIMER_PAIR_{i}_JUNCTIONS={text}")?;
+        }
         if let Some(probe) = &p.probe {
             writeln!(out, "PRIMER_INTERNAL_{i}_SEQUENCE={}", probe.sequence)?;
             writeln!(
@@ -458,7 +574,12 @@ fn write_boulder(out: &mut dyn Write, outcome: &Outcome) -> std::io::Result<()> 
     writeln!(out, "=")
 }
 
-fn write_tsv(out: &mut dyn Write, outcome: &Outcome, with_probe: bool) -> std::io::Result<()> {
+fn write_tsv(
+    out: &mut dyn Write,
+    outcome: &Outcome,
+    with_probe: bool,
+    with_junctions: bool,
+) -> std::io::Result<()> {
     let report = report(outcome);
     if let Some(error) = &report.error {
         writeln!(out, "{}\tERROR\t{}", clean(report.id), clean(error))?;
@@ -487,6 +608,10 @@ fn write_tsv(out: &mut dyn Write, outcome: &Outcome, with_probe: bool) -> std::i
             )?;
         } else if with_probe {
             write!(out, "\t\t\t\t")?;
+        }
+        if with_junctions {
+            let text = p.junctions.as_deref().map(|j| listed(j, |p| p));
+            write!(out, "\t{}", text.unwrap_or_default())?;
         }
         writeln!(out)?;
     }
@@ -528,12 +653,15 @@ pub(super) fn run(args: &DesignArgs, cancel: &AtomicBool, out: &mut dyn Write) -
     let data = read_all(&args.input)?;
     // A signal during a long read must not be reported as bad input.
     check(cancel)?;
-    let (jobs, format) = jobs(args, &data)?;
+    let (mut jobs, format) = jobs(args, &data)?;
     if jobs.is_empty() {
         return Err(PrimerError::InvalidParameter {
             name: "input",
             reason: "no records".into(),
         });
+    }
+    if let Some(path) = &args.annotation {
+        annotate(&mut jobs, path, cancel)?;
     }
     let output = args.output.unwrap_or(if format == InputFormat::Boulder {
         OutputFormat::Boulder
@@ -544,16 +672,22 @@ pub(super) fn run(args: &DesignArgs, cancel: &AtomicBool, out: &mut dyn Write) -
     let with_probe = jobs
         .iter()
         .any(|j| j.request.as_ref().is_ok_and(|r| r.config.probe.is_some()));
+    let with_junctions = jobs.iter().any(|j| {
+        j.request
+            .as_ref()
+            .is_ok_and(|r| !r.target.junctions.is_empty())
+    });
     match output {
         OutputFormat::Json => write!(out, "[").map_err(write_error)?,
         OutputFormat::Tsv => writeln!(
             out,
-            "id\trank\tleft\tright\tleft_start\tright_start\tleft_tm\tright_tm\tproduct\tta\tpenalty{}",
+            "id\trank\tleft\tright\tleft_start\tright_start\tleft_tm\tright_tm\tproduct\tta\tpenalty{}{}",
             if with_probe {
                 "\tprobe\tprobe_start\tprobe_tm\tprobe_strand"
             } else {
                 ""
-            }
+            },
+            if with_junctions { "\tjunctions" } else { "" }
         )
         .map_err(write_error)?,
         OutputFormat::Boulder => {}
@@ -566,12 +700,16 @@ pub(super) fn run(args: &DesignArgs, cancel: &AtomicBool, out: &mut dyn Write) -
                 id: job.id,
                 first_base: request.first_base,
                 warnings: warnings(&request),
+                junctions: !request.target.junctions.is_empty(),
+                rule: request.config.junction_rule.is_some(),
                 result: one(args, &shared, &request, cancel),
             },
             Err(error) => Outcome {
                 id: job.id,
                 first_base: 0,
                 warnings: Vec::new(),
+                junctions: false,
+                rule: false,
                 result: Err(error),
             },
         };
@@ -591,7 +729,9 @@ pub(super) fn run(args: &DesignArgs, cancel: &AtomicBool, out: &mut dyn Write) -
                 serde_json::to_writer(&mut *out, &report(&outcome))
                     .map_err(|e| write_error(e.into()))?;
             }
-            OutputFormat::Tsv => write_tsv(out, &outcome, with_probe).map_err(write_error)?,
+            OutputFormat::Tsv => {
+                write_tsv(out, &outcome, with_probe, with_junctions).map_err(write_error)?
+            }
             OutputFormat::Boulder => write_boulder(out, &outcome).map_err(write_error)?,
         }
     }

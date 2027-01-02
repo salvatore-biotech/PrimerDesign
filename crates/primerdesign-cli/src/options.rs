@@ -149,6 +149,12 @@ pub(crate) enum OutputFormat {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum Junctions {
+    Span,
+    Intron,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum Polymerase {
     Taq,
     Q5,
@@ -254,6 +260,23 @@ pub(crate) struct DesignArgs {
     /// Longest unintended amplicon that drops a pair, in bp [default: 4000].
     #[arg(long, requires = "database")]
     pub max_off_target_size: Option<usize>,
+    /// Transcript annotation (GFF3, GenBank or feature table, .gz accepted):
+    /// exon junctions of the records, found by their identifiers.
+    #[arg(long)]
+    pub annotation: Option<PathBuf>,
+    /// Keep genomic DNA out: a primer across an exon junction, or a long intron
+    /// between the primers.
+    #[arg(long, value_enum)]
+    pub junctions: Option<Junctions>,
+    /// Bases of a spanning primer 5' of the junction [default: 7].
+    #[arg(long, requires = "junctions")]
+    pub min_junction_5p: Option<usize>,
+    /// Bases of a spanning primer 3' of the junction [default: 4].
+    #[arg(long, requires = "junctions")]
+    pub min_junction_3p: Option<usize>,
+    /// Shortest intron that counts with --junctions intron, in bp [default: 1000].
+    #[arg(long, requires = "junctions")]
+    pub min_intron: Option<usize>,
     /// 11-mer list for repeat masking (needs --list16).
     #[arg(long, requires = "list16")]
     pub list11: Option<PathBuf>,

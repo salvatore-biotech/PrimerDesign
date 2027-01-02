@@ -152,6 +152,17 @@ margin is small. Both tools still have errors of several degrees.
   index: on the whole human genome (hg38, 3.1 Gb) a design takes 10 to 40 s for
   most genes, file reading included, with 1.1 GB of memory on 4 cores; on *E. coli* 0.04 s. Primer3
   does not search a genome.
+- **Primers at exon junctions.** For qPCR on cDNA, ask that a primer span an
+  exon-exon junction (at least 7 bases 5' of it and 4 bases 3', both settable) or
+  that a long intron lie between the primers (at least 1000 bp, settable). These
+  are the two kinds of criterion of Primer-BLAST
+  ([Ye et al. 2012](https://doi.org/10.1186/1471-2105-13-134)); the numbers are
+  PrimerDesign's defaults. The second is the weaker one, because a fast
+  polymerase can cross a short intron
+  ([Bustin & Huggett 2017](https://doi.org/10.1016/j.bdq.2017.11.001)). The app
+  finds the junctions from a RefSeq or Ensembl accession (only the accession is
+  sent), a GFF3 or GenBank file, or a typed list (`--annotation` and `--junctions`
+  on the command line). The rule is never relaxed to find pairs.
 - **Human and *E. coli* built in.** At its first start the desktop app downloads
   from NCBI the human genome (GRCh38 *no-alt analysis set*, 873 MB), the human
   RefSeq transcripts (GRCh38.p14, 136 MB) and *E. coli* K-12 MG1655 (ASM584v2),

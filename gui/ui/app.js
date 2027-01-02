@@ -8,6 +8,7 @@ const SVG = "http://www.w3.org/2000/svg";
 let run = null; // { response, conditions, selected }
 let generation = 0;
 let referenceFile = null; // path of the user's FASTA
+let annotationFile = null; // path of the user's GFF3 or GenBank file
 const BUILTIN = { human: "Human (GRCh38)", ecoli: "E. coli K-12" };
 
 function el(tag, text, className) {
@@ -61,6 +62,7 @@ async function request() {
     product: [number("product-min"), number("product-max")],
     num_return: number("num-return"),
     targets: $("targets").value,
+    junctions: junctionRequest(),
     reference: chosen,
     library: file ? { fasta: await file.text(), max_score: maxScore } : null,
   };
@@ -107,12 +109,15 @@ async function design(event) {
     const response = await invoke("design", { request: sent });
     if (mine !== generation) return;
     run = { response, conditions: sent.conditions, probe: sent.probe, selected: 0,
+      junctions: sent.junctions,
       library: sent.library && { name: file, max_score: sent.library.max_score },
       reference: sent.reference && (BUILTIN[sent.reference.builtin] ?? fileName(sent.reference.file)) };
     show();
   } catch (error) {
     if (mine !== generation) return;
     status(String(error) === "cancelled" ? "Stopped." : `Error: ${error}`, true);
+    // What is to be typed or chosen is in a group that may be closed.
+    if (/`(junctions|annotation)`/.test(String(error))) $("junction-group").open = true;
   } finally {
     pollGenomes();
     if (mine === generation) $("stop").hidden = true;
@@ -187,6 +192,13 @@ function sheetHead() {
   if (run.library) {
     lines.push(`Mispriming library: ${run.library.name}, maximum score ${run.library.max_score}`);
   }
+  if (run.junctions) {
+    const { mode, min_intron, source } = run.junctions;
+    const rule = mode === "span" ? "a primer spans a junction"
+      : `an intron of at least ${min_intron.toLocaleString("en-US")} bp between the primers`;
+    lines.push(`Exon junctions: ${rule}${source.text.trim() ? ` (${source.text.trim()})` : ""}`);
+    run.response.pairs.forEach((p, i) => lines.push(`Pair ${i + 1}: ${junctionText(p)}`));
+  }
   if (run.reference) {
     const what = run.response.transcripts ? " genome and transcripts" : "";
     lines.push(`Specificity checked against ${run.reference}${what}`);
@@ -202,6 +214,19 @@ function extras(p) {
     ["ΔG F/R (kcal/mol)", p.cross_dg.toFixed(2)],
     ["Penalty", p.penalty.toFixed(2)],
   ];
+}
+
+// The junctions that make a pair miss genomic DNA: those its primers cross,
+// and in the intron mode the longest intron between them.
+function junctionText(p) {
+  const bp = (n) => (n === null ? "" : ` (intron ${n.toLocaleString("en-US")} bp)`);
+  const parts = p.junctions.filter((j) => j.by !== "between").map((j) =>
+    `${j.by === "left" ? "Forward" : "Reverse"} spans ${j.position}|${j.position + 1}${bp(j.intron_len)}`);
+  const longest = Math.max(0, ...p.junctions.filter((j) => j.by === "between").map((j) => j.intron_len ?? 0));
+  if (run.junctions.mode === "intron" && longest) {
+    parts.push(`Intron of ${longest.toLocaleString("en-US")} bp between the primers`);
+  }
+  return parts.join("; ");
 }
 
 // The same, for the quality rules: printed after the probe.
@@ -224,7 +249,8 @@ async function select(index) {
     row.setAttribute("aria-selected", i === index));
   $("detail").hidden = false;
   $("detail-title").textContent = `Pair ${index + 1}`;
-  $("facts").replaceChildren(...[...extras(pair), ...qualities(pair)].map(([name, value]) => {
+  const junction = run.junctions ? [["Exon junction", junctionText(pair)]] : [];
+  $("facts").replaceChildren(...[...junction, ...extras(pair), ...qualities(pair)].map(([name, value]) => {
     const item = el("div");
     item.append(el("dt", name), el("dd", value, "mono"));
     return item;
@@ -273,6 +299,13 @@ function drawMap(pair) {
       : [[b, y - 5], [a + tip, y - 5], [a, y], [a + tip, y + 5], [b, y + 5]];
     root.append(svg("polygon", { points: points.map((p) => p.join(",")).join(" "), class: className }));
   };
+  for (const position of run.response.junctions) {
+    const used = pair.junctions.some((j) => j.position === position);
+    const tick = svg("line", { x1: x(position), x2: x(position), y1: used ? 43 : 47, y2: used ? 61 : 57,
+      class: used ? "junction used" : "junction" });
+    tick.append(svg("title", {}, `Exon junction ${position}|${position + 1}`));
+    root.append(tick);
+  }
   arrow(pair.left_at[0] - 1, pair.left_at[1], 36, true, "forward");
   arrow(pair.right_at[0] - 1, pair.right_at[1], 68, false, "reverse");
   if (pair.probe) {
@@ -404,13 +437,50 @@ function markChanged() {
     const changed = [...group.querySelectorAll("input:not(:disabled)")]
       .some((input) => input.type === "checkbox"
         ? input.checked !== input.defaultChecked : input.value !== input.defaultValue);
-    group.classList.toggle("changed", changed || (group.id === "reference-group" && $("reference-kind").value !== "none"));
+    group.classList.toggle("changed", changed
+      || (group.id === "reference-group" && $("reference-kind").value !== "none")
+      || (group.id === "junction-group" && $("junction-mode").value !== "off"));
   }
 }
 // The probe fields only count, and are only validated, when a probe is asked for.
 function probeFields() {
   for (const input of $("probe-fields").querySelectorAll("input")) input.disabled = !$("probe-on").checked;
 }
+// What is asked about exon junctions, as the engine side takes it.
+function junctionRequest() {
+  const mode = $("junction-mode").value;
+  if (mode === "off") return null;
+  return {
+    mode,
+    min_intron: mode === "intron" ? number("min-intron") : 1000,
+    source: { text: $("junctions").value, file: annotationFile },
+  };
+}
+// Like the probe's, these fields only count when they are shown.
+function junctionFields() {
+  const mode = $("junction-mode").value;
+  $("junction-fields").hidden = mode === "off";
+  $("intron-fields").hidden = mode !== "intron";
+  $("junctions").disabled = mode === "off";
+  $("min-intron").disabled = mode !== "intron";
+}
+function annotation(path) {
+  annotationFile = path;
+  $("annotation-file").hidden = path === null;
+  $("annotation-name").textContent = path === null ? "" : fileName(path);
+}
+$("junction-mode").addEventListener("change", () => { junctionFields(); markChanged(); });
+junctionFields();
+$("annotation-pick").addEventListener("click", async () => {
+  try {
+    const path = await invoke("pick_annotation", {});
+    if (path !== null) annotation(path);
+  } catch (error) {
+    status(`Error: ${error}`, true);
+  }
+});
+$("annotation-clear").addEventListener("click", () => annotation(null));
+
 // Starting values for qPCR, as `--qpcr` has them.
 const QPCR = {
   "product-min": "70", "product-max": "150",

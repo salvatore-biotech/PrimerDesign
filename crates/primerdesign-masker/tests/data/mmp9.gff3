@@ -1,0 +1,15 @@
+##gff-version 3
+NC_000020.11	BestRefSeq	mRNA	46008908	46016561	.	+	.	ID=rna-NM_004994.3;Parent=gene-MMP9;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46008908	46009064	.	+	.	ID=exon-NM_004994.3-1;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46009866	46010098	.	+	.	ID=exon-NM_004994.3-2;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46010483	46010631	.	+	.	ID=exon-NM_004994.3-3;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46010922	46011050	.	+	.	ID=exon-NM_004994.3-4;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46011143	46011316	.	+	.	ID=exon-NM_004994.3-5;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46011574	46011747	.	+	.	ID=exon-NM_004994.3-6;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46012137	46012313	.	+	.	ID=exon-NM_004994.3-7;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46012427	46012582	.	+	.	ID=exon-NM_004994.3-8;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46013255	46013534	.	+	.	ID=exon-NM_004994.3-9;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46013657	46013796	.	+	.	ID=exon-NM_004994.3-10;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46014124	46014274	.	+	.	ID=exon-NM_004994.3-11;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46014371	46014474	.	+	.	ID=exon-NM_004994.3-12;Parent=rna-NM_004994.3;transcript_id=NM_004994.3
+NC_000020.11	BestRefSeq	exon	46016250	46016561	.	+	.	ID=exon-NM_004994.3-13;Parent=rna-NM_004994.3;transcript_id=NM_004994.3

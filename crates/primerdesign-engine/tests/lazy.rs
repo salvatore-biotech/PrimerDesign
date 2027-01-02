@@ -3,7 +3,10 @@
 
 #![allow(clippy::single_range_in_vec_init)] // lists that hold one range
 
-use primerdesign_core::{Base, Chemistry, DesignConfig, DnaSequence, ProbeConfig, SeqTarget};
+use primerdesign_core::{
+    Base, Chemistry, DesignConfig, DnaSequence, Junction, JunctionMode, JunctionRule, ProbeConfig,
+    SeqTarget,
+};
 use primerdesign_dp::{DimerScoringMode, EnergyModel, ThalScratchpad};
 use primerdesign_engine::{
     DesignResult, Designer, EngineSettings, HairpinLimit, MisprimingLibrary, OligoStats,
@@ -37,6 +40,16 @@ fn run(
     };
     let target = SeqTarget {
         sequence: sequence.to_owned(),
+        // A junction every 97 bp, for the runs that have a rule.
+        junctions: config.junction_rule.map_or_else(Vec::new, |_| {
+            (97..sequence.len())
+                .step_by(97)
+                .map(|position| Junction {
+                    position,
+                    intron_len: Some(if position % 2 == 0 { 2000 } else { 90 }),
+                })
+                .collect()
+        }),
         ..SeqTarget::default()
     };
     Designer::new(config, &Chemistry::default(), &settings)
@@ -64,7 +77,8 @@ fn keys(pairs: &[PrimerPair]) -> Vec<(u32, u8, u32, u8, f64, f64, f64)> {
 }
 
 fn accounted(s: &OligoStats) -> u64 {
-    s.excluded_region
+    s.junction
+        + s.excluded_region
         + s.ambiguous
         + s.gc
         + s.gc_clamp
@@ -384,4 +398,24 @@ fn no_hairpin_at(limit: HairpinLimit, temp_c: f64) {
         }
     }
     assert!(checked > 100, "{checked}");
+}
+
+/// Junction rules, with pools small enough to be extended.
+#[test]
+fn junction_rules() {
+    for seed in 0..16 {
+        let mode = [JunctionMode::Span, JunctionMode::Intron][seed as usize % 2];
+        let config = DesignConfig {
+            product_size_ranges: vec![80..=240],
+            junction_rule: Some(JunctionRule::new(mode)),
+            ..DesignConfig::default()
+        };
+        let settings = EngineSettings {
+            num_return: 5 + seed as usize % 20,
+            pool_size: [25, 90, 500][seed as usize % 3],
+            ..EngineSettings::default()
+        };
+        let sequence = random_dna(700 + 53 * seed as usize, 2000 + seed);
+        same(&config, &settings, &sequence, Sites::default());
+    }
 }

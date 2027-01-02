@@ -1,6 +1,6 @@
 //! Pair specificity against a reference genome.
 
-use primerdesign_core::{Chemistry, DesignConfig, SeqTarget};
+use primerdesign_core::{Chemistry, DesignConfig, Junction, JunctionMode, JunctionRule, SeqTarget};
 use primerdesign_engine::{DesignResult, Designer, EngineSettings, PrimerPair, Sites};
 use primerdesign_masker::Genome;
 
@@ -185,5 +185,76 @@ fn splice_variants_are_allowed_and_other_genes_are_not() {
     for pair in design(&template, &skipped, false).pairs {
         let inside = pair.right.start < 300 || pair.left.start >= 300;
         assert!(inside, "{pair:?}");
+    }
+}
+
+/// A design over a transcript of 600 nt whose exons meet in the middle, where
+/// the genome has 1500 bp more.
+fn across_exons(mode: JunctionMode, genome: &Genome, exhaustive: bool) -> DesignResult {
+    let config = DesignConfig {
+        junction_rule: Some(JunctionRule::new(mode)),
+        ..DesignConfig::default()
+    };
+    let settings = EngineSettings {
+        exhaustive_statistics: exhaustive,
+        ..EngineSettings::default()
+    };
+    let target = SeqTarget {
+        sequence: random_dna(600, 1),
+        junctions: vec![Junction {
+            position: 300,
+            intron_len: Some(1500),
+        }],
+        ..SeqTarget::default()
+    };
+    let sites = Sites {
+        genome: Some(genome),
+        ..Sites::default()
+    };
+    Designer::new(&config, &Chemistry::default(), &settings)
+        .unwrap()
+        .design(&target, sites, None)
+        .unwrap()
+}
+
+#[test]
+fn junction_rules_tell_the_locus_from_a_processed_pseudogene() {
+    let transcript = random_dna(600, 1);
+    let (first, second) = transcript.split_at(300);
+    let (intron, flank) = (random_dna(1500, 7), random_dna(50_000, 2));
+    let (locus, _) = genome(&[&flank, first, &intron, second, &flank[..20_000]]);
+    // Across the long intron the locus itself is the one harmless product.
+    let got = across_exons(JunctionMode::Intron, &locus, false);
+    assert_eq!(got.pairs.len(), 5);
+    assert!(got.pairs.iter().all(|p| p.in_reference == Some(true)));
+    assert_eq!(
+        keys(&got),
+        keys(&across_exons(JunctionMode::Intron, &locus, true))
+    );
+    // A primer across the junction has nothing to bind to on the locus.
+    let got = across_exons(JunctionMode::Span, &locus, false);
+    assert_eq!(got.pairs.len(), 5);
+    assert!(got.pairs.iter().all(|p| p.in_reference == Some(false)));
+    assert_eq!(
+        keys(&got),
+        keys(&across_exons(JunctionMode::Span, &locus, true))
+    );
+    // A copy without the intron amplifies from genomic DNA as the cDNA does.
+    let (copy, _) = genome(&[&flank, &transcript, &flank[..20_000]]);
+    let (both, _) = genome(&[
+        &flank,
+        first,
+        &intron,
+        second,
+        &flank[..20_000],
+        &transcript,
+        &flank[30_000..],
+    ]);
+    for mode in [JunctionMode::Span, JunctionMode::Intron] {
+        for reference in [&copy, &both] {
+            let got = across_exons(mode, reference, false);
+            assert!(got.pairs.is_empty(), "{mode:?}");
+            assert!(got.pair_stats.off_target + got.pair_stats.unspecific_primers > 0);
+        }
     }
 }

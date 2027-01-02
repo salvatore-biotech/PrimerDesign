@@ -1,6 +1,6 @@
 //! Design constraints.
 
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use crate::{PolymeraseProfile, PrimerError, Result};
 
@@ -107,6 +107,57 @@ impl ProbeConfig {
 /// [`DesignConfig::qpcr`].
 pub const QPCR_MAX_TM_DIFFERENCE: f64 = 1.0;
 
+/// How a pair must tell cDNA from genomic DNA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JunctionMode {
+    /// At least one primer covers an exon junction.
+    Span,
+    /// A long intron lies between the primers.
+    Intron,
+}
+
+/// What a pair must do with the exon junctions of the template. Ranges and
+/// positions are 0-based; junction `j` lies between bases `j - 1` and `j`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JunctionRule {
+    /// What is asked.
+    pub mode: JunctionMode,
+    /// Bases a primer that spans needs on the 5' side of the junction.
+    pub min_five_prime: usize,
+    /// Bases it needs on the 3' side.
+    pub min_three_prime: usize,
+    /// Shortest intron that counts in [`JunctionMode::Intron`], in bp.
+    pub min_intron: usize,
+}
+
+impl JunctionRule {
+    /// `mode` with 7 bases on the 5' side, 4 on the 3' side and introns of at
+    /// least 1000 bp.
+    #[must_use]
+    pub fn new(mode: JunctionMode) -> Self {
+        Self {
+            mode,
+            min_five_prime: 7,
+            min_three_prime: 4,
+            min_intron: 1000,
+        }
+    }
+
+    /// Whether a forward primer covering `range` spans junction `j`.
+    #[must_use]
+    pub fn spans_left(&self, range: &Range<usize>, j: usize) -> bool {
+        j.saturating_sub(range.start) >= self.min_five_prime
+            && range.end.saturating_sub(j) >= self.min_three_prime
+    }
+
+    /// Whether a reverse primer covering `range` spans junction `j`.
+    #[must_use]
+    pub fn spans_right(&self, range: &Range<usize>, j: usize) -> bool {
+        range.end.saturating_sub(j) >= self.min_five_prime
+            && j.saturating_sub(range.start) >= self.min_three_prime
+    }
+}
+
 /// Constraints of a design run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesignConfig {
@@ -134,6 +185,8 @@ pub struct DesignConfig {
     pub tm_model: TmModel,
     /// Ask for a probe in every amplicon; pairs without one are dropped.
     pub probe: Option<ProbeConfig>,
+    /// What pairs must do with the exon junctions; `None` asks nothing.
+    pub junction_rule: Option<JunctionRule>,
 }
 
 impl Default for DesignConfig {
@@ -160,6 +213,7 @@ impl Default for DesignConfig {
             polymerase: PolymeraseProfile::default(),
             tm_model: TmModel::default(),
             probe: None,
+            junction_rule: None,
         }
     }
 }
@@ -244,6 +298,15 @@ impl DesignConfig {
         }
         if let Some(probe) = &self.probe {
             probe.validate()?;
+        }
+        if let Some(rule) = self.junction_rule {
+            let (five, three) = (rule.min_five_prime, rule.min_three_prime);
+            if five == 0 || three == 0 || five.saturating_add(three) > len.max {
+                return Err(invalid(
+                    "junction_rule",
+                    "need 5' and 3' minima >= 1 that fit in the longest primer",
+                ));
+            }
         }
         self.polymerase.salt_override().validate()
     }

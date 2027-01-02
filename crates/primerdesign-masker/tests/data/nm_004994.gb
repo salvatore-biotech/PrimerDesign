@@ -1,0 +1,18 @@
+LOCUS       NM_004994               2336 bp    mRNA    linear   PRI 04-JUN-2026
+DEFINITION  Homo sapiens matrix metallopeptidase 9 (MMP9), mRNA.
+VERSION     NM_004994.3
+FEATURES             Location/Qualifiers
+     exon            1..157
+     exon            158..390
+     exon            391..539
+     exon            540..668
+     exon            669..842
+     exon            843..1016
+     exon            1017..1193
+     exon            1194..1349
+     exon            1350..1629
+     exon            1630..1769
+     exon            1770..1920
+     exon            1921..2024
+     exon            2025..2336
+//

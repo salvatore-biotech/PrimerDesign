@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use primerdesign_core::PrimerError;
+use primerdesign_gui::exons::{self, Lookup};
 use primerdesign_gui::genomes::{GenomeStatus, Store};
 use primerdesign_gui::{Conditions, DesignRequest, DesignResponse, Details, Pair, Reference};
 use primerdesign_masker::Genome;
@@ -106,12 +107,16 @@ async fn design(
     current: tauri::State<'_, Current>,
     cache: tauri::State<'_, Cache>,
     store: tauri::State<'_, Arc<Store>>,
+    lookup: tauri::State<'_, Arc<Lookup>>,
     request: DesignRequest,
 ) -> Result<DesignResponse, String> {
     let cancel = current.replace();
     let slot = Arc::clone(&cache.0);
     let store = Arc::clone(&store);
+    let lookup = Arc::clone(&lookup);
     blocking(move || {
+        // Before the genome: quick to fail.
+        let junctions = exons::resolve(&request, &lookup, &cancel).map_err(|e| e.to_string())?;
         let (path, builtin) = match &request.reference {
             None => (None, None),
             Some(Reference::File(path)) => (Some(path.clone()), None),
@@ -141,8 +146,9 @@ async fn design(
                 (_, error) => error.to_string(),
             },
         )?;
-        let mut response = primerdesign_gui::design(&request, &cancel, genome.as_deref())
-            .map_err(|e| e.to_string())?;
+        let mut response =
+            primerdesign_gui::design(&request, &cancel, genome.as_deref(), &junctions)
+                .map_err(|e| e.to_string())?;
         if let Some(why) = unchecked {
             response.warnings.insert(0, why);
         }
@@ -176,6 +182,23 @@ async fn pick_reference(app: tauri::AppHandle) -> Result<Option<PathBuf>, String
         app.dialog()
             .file()
             .add_filter("FASTA", &["fa", "fasta", "fna", "gz"])
+            .blocking_pick_file()
+            .map(|chosen| chosen.into_path().map_err(|e| e.to_string()))
+            .transpose()
+    })
+    .await
+}
+
+/// Asks for an annotation file; only its path goes to the window.
+#[tauri::command]
+async fn pick_annotation(app: tauri::AppHandle) -> Result<Option<PathBuf>, String> {
+    blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter(
+                "GFF3, GenBank or feature table",
+                &["gff", "gff3", "gb", "gbk", "gbff", "tbl", "txt", "gz"],
+            )
             .blocking_pick_file()
             .map(|chosen| chosen.into_path().map_err(|e| e.to_string()))
             .transpose()
@@ -240,6 +263,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Current::default())
         .manage(Cache::default())
+        .manage(Arc::new(Lookup::default()))
         .setup(|app| {
             // The download runs on its own thread: the window does not wait.
             let dir = app.path().app_local_data_dir()?.join("genomes");
@@ -253,6 +277,7 @@ fn main() {
             export,
             print,
             pick_reference,
+            pick_annotation,
             genomes,
             genome_stop,
             genome_start

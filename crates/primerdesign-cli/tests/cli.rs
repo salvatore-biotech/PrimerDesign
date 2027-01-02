@@ -618,3 +618,121 @@ fn qpcr_sets_defaults_that_explicit_options_override() {
         boulder(&["design"], wide)
     );
 }
+
+fn annotation(name: &str) -> String {
+    format!(
+        "{}/../primerdesign-masker/tests/data/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+// `SEQUENCE_OVERLAP_JUNCTION_LIST` names the base before each junction.
+#[test]
+fn boulder_junctions_are_read_as_primer3_does() {
+    use primerdesign_cli::boulder;
+    use primerdesign_core::{Chemistry, DesignConfig, JunctionMode};
+    let template = dna(600, 5);
+    let text = format!(
+        "SEQUENCE_TEMPLATE={template}\nSEQUENCE_OVERLAP_JUNCTION_LIST=299\n=\n\
+         SEQUENCE_TEMPLATE={template}\nSEQUENCE_OVERLAP_JUNCTION_LIST=300\n\
+         PRIMER_FIRST_BASE_INDEX=1\nPRIMER_MIN_5_PRIME_OVERLAP_OF_JUNCTION=8\n\
+         PRIMER_MIN_3_PRIME_OVERLAP_OF_JUNCTION=5\n=\n"
+    );
+    let records = boulder::parse(text.as_bytes()).unwrap();
+    for (record, minima) in records.iter().zip([(7, 4), (8, 5)]) {
+        let request = record
+            .request(&DesignConfig::default(), &Chemistry::default())
+            .unwrap();
+        assert_eq!(request.target.junctions[0].position, 300);
+        let rule = request.config.junction_rule.unwrap();
+        assert_eq!(rule.mode, JunctionMode::Span);
+        assert_eq!((rule.min_five_prime, rule.min_three_prime), minima);
+        assert!(request.unknown.is_empty());
+    }
+    let out = run(&["design"], &text);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    // Written back in the same convention: 299 and 1 + 299.
+    let text = stdout(&out);
+    let (zero, one) = text.split_once("\n=\n").unwrap();
+    for (record, before) in [(zero, ":299:?"), (one, ":300:?")] {
+        let line = record
+            .lines()
+            .find(|l| l.starts_with("PRIMER_PAIR_0_JUNCTIONS="))
+            .unwrap();
+        assert!(line.contains(before), "{line}");
+    }
+}
+
+#[test]
+fn junctions_from_json_and_an_annotation() {
+    let sequence = dna(2336, 9);
+    let json =
+        format!(r#"{{"id":"a","sequence":"{sequence}","junctions":[[668,92],[1500,null]]}}"#);
+    let args = ["design", "--junctions", "span"];
+    let out = run(&args, &json);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains(r#""covered_by":"#),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!stdout(&out).contains("not in the reference"));
+    // Without junctions nothing changes in the output.
+    let plain = run(&["design"], &format!(">a\n{sequence}\n"));
+    assert!(!stdout(&plain).contains("junction"));
+
+    // One record is in the file, one is not, one has another length.
+    let short = &sequence[..2000];
+    let fasta = format!(
+        ">NM_004994.3 MMP9\n{sequence}AAAA\n>NM_000001.1\n{sequence}\n>NM_004994\n{short}\n"
+    );
+    let file = annotation("mmp9.gff3");
+    let args = [
+        "design",
+        "--annotation",
+        &file,
+        "--junctions",
+        "span",
+        "--output",
+        "tsv",
+    ];
+    let out = run(&args, &fasta);
+    assert_eq!(code(&out), 3, "{}", stdout(&out));
+    let text = stdout(&out);
+    let mut lines = text.lines();
+    assert!(lines.next().unwrap().ends_with("\tpenalty\tjunctions"));
+    assert!(
+        text.contains("NM_000001.1 is not in the annotation"),
+        "{text}"
+    );
+    assert!(text.contains("paste the whole transcript"), "{text}");
+    let pair = lines.next().unwrap();
+    assert!(pair.starts_with("NM_004994.3 MMP9\t0\t"), "{pair}");
+    let used = pair.split('\t').next_back().unwrap();
+    assert!(used.contains("left:") || used.contains("right:"), "{used}");
+
+    // Junctions of the record win; a rule without any is an error.
+    let own =
+        format!(r#"{{"id":"NM_004994.3","sequence":"{sequence}","junctions":[[1000,null]]}}"#);
+    let out = run(
+        &["design", "--annotation", &file, "--junctions", "span"],
+        &own,
+    );
+    assert!(
+        stdout(&out).contains(r#""position":1000"#),
+        "{}",
+        stdout(&out)
+    );
+    let bare = run(
+        &["design", "--junctions", "span"],
+        &format!(">a\n{sequence}\n"),
+    );
+    assert!(stdout(&bare).contains("no exon junctions given"));
+    let long = run(&["design", "--junctions", "intron"], &own);
+    assert!(
+        stdout(&long).contains("let a primer span a junction instead"),
+        "{}",
+        stdout(&long)
+    );
+    assert_eq!(code(&run(&["design", "--min-intron", "5"], &own)), 2);
+}

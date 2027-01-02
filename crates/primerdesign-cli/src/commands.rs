@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use primerdesign_core::{
-    Base, Chemistry, DesignConfig, DnaSequence, PolymeraseProfile, PrimerError, ProbeConfig,
-    Result, SeqTarget,
+    Base, Chemistry, DesignConfig, DnaSequence, JunctionMode, JunctionRule, PolymeraseProfile,
+    PrimerError, ProbeConfig, Result, SeqTarget,
 };
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel, ThalScratchpad};
 use primerdesign_engine::{DEFAULT_MAX_LIBRARY_SCORE, MisprimingLibrary};
@@ -17,8 +17,8 @@ use primerdesign_masker::{
 use primerdesign_thermo::{DuplexThermo, Melting};
 
 use crate::options::{
-    Command, DesignArgs, InputFormat, MaskCommand, MeltArgs, OutputFormat, Polymerase, ThalArgs,
-    ThalMode, TmArgs,
+    Command, DesignArgs, InputFormat, Junctions, MaskCommand, MeltArgs, OutputFormat, Polymerase,
+    ThalArgs, ThalMode, TmArgs,
 };
 use crate::{Cli, exit, fasta};
 
@@ -327,6 +327,17 @@ fn config(args: &DesignArgs) -> DesignConfig {
         probe.dna_nm = args.probe_dna;
         config.probe = Some(probe);
     }
+    config.junction_rule = args.junctions.map(|mode| {
+        let mut rule = JunctionRule::new(match mode {
+            Junctions::Span => JunctionMode::Span,
+            Junctions::Intron => JunctionMode::Intron,
+        });
+        let set = |slot: &mut usize, value: Option<usize>| *slot = value.unwrap_or(*slot);
+        set(&mut rule.min_five_prime, args.min_junction_5p);
+        set(&mut rule.min_three_prime, args.min_junction_3p);
+        set(&mut rule.min_intron, args.min_intron);
+        rule
+    });
     config
 }
 

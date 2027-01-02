@@ -315,6 +315,16 @@ cargo run --release
 - Offre sonda qPCR e libreria di mispriming. La sonda entra in TSV, FASTA e
   PDF, non nel CSV d'ordine (servono fluoroforo e quencher). Non crea installer: ogni sistema ha un solo file da aprire.
 - Font IBM Plex inclusi (SIL OFL 1.1, `ui/fonts/LICENSE-IBM-Plex.txt`).
+- Gruppo «Exon junctions (mRNA)» (`src/exons.rs`): le giunzioni si scrivono a
+  mano (`157:801, 390:384`, ultima base dell'esone contata da 1), si leggono da un
+  GFF3, GenBank o feature table, oppure si cercano per accession: RefSeq con le
+  E-utilities di NCBI (gene, posizione sul cromosoma, feature table), Ensembl con
+  `lookup/id`. Esce solo l'accession, mai la sequenza. Almeno 350 ms tra le
+  richieste, fino a 3 tentativi se il server è occupato, connessione 10 s, totale
+  30 s, risposta al massimo 20 MB; «Stop» interrompe subito e l'ultimo
+  trascritto trovato resta in memoria. La sequenza deve essere lunga quanto gli
+  esoni (oltre è ammessa solo la coda poli-A). La regola non viene mai allentata
+  dai ripieghi dell'app. I test usano un server locale finto.
 
 ## Benchmark
 

@@ -42,13 +42,14 @@ fn request(preset: &str) -> DesignRequest {
         probe: None,
         library: None,
         reference: None,
+        junctions: None,
     }
 }
 
 #[test]
 fn positions_are_one_based_and_exports_are_clean() {
     let request = request("taq");
-    let got = design(&request, &AtomicBool::new(false), None).unwrap();
+    let got = design(&request, &AtomicBool::new(false), None, &[]).unwrap();
     assert_eq!(got.pairs.len(), 3);
     for p in &got.pairs {
         let [a, b] = p.left_at;
@@ -93,12 +94,12 @@ fn bad_input_and_cancellation_are_errors() {
     for targets in ["0-5", "9-2", "x"] {
         let mut r = request("q5");
         r.targets = targets.into();
-        assert!(design(&r, &go, None).is_err(), "{targets}");
+        assert!(design(&r, &go, None, &[]).is_err(), "{targets}");
     }
-    let q5 = design(&request("q5"), &go, None).unwrap();
+    let q5 = design(&request("q5"), &go, None, &[]).unwrap();
     assert!(q5.mg_mm != 1.5 && !q5.pairs.is_empty());
-    assert!(design(&request("other"), &go, None).is_err());
-    assert!(design(&request("taq"), &AtomicBool::new(true), None).is_err());
+    assert!(design(&request("other"), &go, None, &[]).is_err());
+    assert!(design(&request("taq"), &AtomicBool::new(true), None, &[]).is_err());
 }
 
 #[test]
@@ -109,7 +110,7 @@ fn probes_and_the_mispriming_library_reach_the_engine() {
         tm: [62.0, 68.0, 74.0],
         dna_nm: None,
     });
-    let got = design(&request, &AtomicBool::new(false), None).unwrap();
+    let got = design(&request, &AtomicBool::new(false), None, &[]).unwrap();
     let pair = &got.pairs[0];
     let probe = pair.probe.as_ref().unwrap();
     let [a, b] = probe.at;
@@ -143,14 +144,14 @@ fn probes_and_the_mispriming_library_reach_the_engine() {
         fasta: format!(">repeat\n{first}\n"),
         max_score: None,
     });
-    let screened = design(&request, &AtomicBool::new(false), None).unwrap();
+    let screened = design(&request, &AtomicBool::new(false), None, &[]).unwrap();
     assert!(screened.pairs.iter().all(|p| p.left != first));
 
     request.library = Some(LibraryRequest {
         fasta: "ACGT".into(),
         max_score: None,
     });
-    assert!(design(&request, &AtomicBool::new(false), None).is_err());
+    assert!(design(&request, &AtomicBool::new(false), None, &[]).is_err());
 }
 
 #[test]
@@ -159,14 +160,14 @@ fn the_tm_difference_limit_is_enforced() {
     request.targets = String::new();
     for limit in [3.0, 0.2] {
         request.max_tm_difference = limit;
-        let got = design(&request, &AtomicBool::new(false), None).unwrap();
+        let got = design(&request, &AtomicBool::new(false), None, &[]).unwrap();
         assert!(!got.pairs.is_empty(), "{limit}");
         for p in &got.pairs {
             assert!((p.tm[0] - p.tm[1]).abs() <= limit + 1e-4, "{:?}", p.tm);
         }
     }
     request.max_tm_difference = -1.0;
-    assert!(design(&request, &AtomicBool::new(false), None).is_err());
+    assert!(design(&request, &AtomicBool::new(false), None, &[]).is_err());
 }
 
 #[test]
@@ -175,7 +176,7 @@ fn a_reference_checks_the_pairs() {
     let go = AtomicBool::new(false);
     let run = |fasta: String, request: &DesignRequest| {
         let genome = primerdesign_masker::Genome::read(fasta.as_bytes(), None).unwrap();
-        design(request, &go, Some(&genome)).unwrap()
+        design(request, &go, Some(&genome), &[]).unwrap()
     };
     let own = run(request.sequence.clone(), &request);
     assert!(!own.pairs.is_empty());
@@ -203,7 +204,7 @@ fn a_reference_checks_the_pairs() {
             .unwrap();
     let rna = format!(">NM_1.1 Homo sapiens a (AAA), mRNA\n{template}\n");
     genome.append(primerdesign_masker::Genome::read_transcripts(rna.as_bytes(), None).unwrap());
-    let both = design(&request, &go, Some(&genome)).unwrap();
+    let both = design(&request, &go, Some(&genome), &[]).unwrap();
     assert!(both.transcripts && !both.pairs.is_empty());
 }
 
@@ -213,7 +214,7 @@ fn a_gene_with_close_copies_gets_flagged_pairs() {
     request.targets = String::new();
     // At most 4 bases differ within 23.
     request.size = [18, 20, 23];
-    let template = design(&request, &AtomicBool::new(false), None)
+    let template = design(&request, &AtomicBool::new(false), None, &[])
         .unwrap()
         .template;
     // One base in six differs: most primers have 3 or 4 mismatches there.
@@ -226,7 +227,7 @@ fn a_gene_with_close_copies_gets_flagged_pairs() {
         .collect();
     let fasta = format!(">gene\n{template}\n>copy\n{copy}\n");
     let genome = primerdesign_masker::Genome::read(fasta.as_bytes(), None).unwrap();
-    let got = design(&request, &AtomicBool::new(false), Some(&genome)).unwrap();
+    let got = design(&request, &AtomicBool::new(false), Some(&genome), &[]).unwrap();
     assert!(!got.pairs.is_empty());
     let warned = |w: &String| w.contains("Primer-BLAST may show other products");
     assert_eq!(
@@ -252,7 +253,7 @@ fn the_window_names_its_reference() {
 // Pairs obey the quality rules and say by how much; exports list that at the end.
 #[test]
 fn quality_rules_are_met_and_reported() {
-    let got = design(&request("taq"), &AtomicBool::new(false), None).unwrap();
+    let got = design(&request("taq"), &AtomicBool::new(false), None, &[]).unwrap();
     assert!(!got.pairs.is_empty());
     assert!(!got.warnings.iter().any(|w| w.contains("quality rule")));
     for p in &got.pairs {
@@ -287,7 +288,7 @@ fn rules_are_relaxed_only_when_no_pair_is_found() {
     // holds any.
     request.tm = [60.0; 3];
     let warned = |w: &String| w.contains("No pair meets every quality rule");
-    let got = design(&request, &AtomicBool::new(false), None).unwrap();
+    let got = design(&request, &AtomicBool::new(false), None, &[]).unwrap();
     assert!(!got.pairs.is_empty());
     assert_eq!(got.warnings.iter().filter(|w| warned(w)).count(), 1);
     for p in &got.pairs {
@@ -297,6 +298,6 @@ fn rules_are_relaxed_only_when_no_pair_is_found() {
     }
     // Nothing to relax into: no pair and no claim about any.
     request.tm = [90.0; 3];
-    let none = design(&request, &AtomicBool::new(false), None).unwrap();
+    let none = design(&request, &AtomicBool::new(false), None, &[]).unwrap();
     assert!(none.pairs.is_empty() && !none.warnings.iter().any(warned));
 }

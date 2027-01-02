@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 use std::ops::{Range, RangeInclusive};
 
-use primerdesign_core::{Bounds, Chemistry, DesignConfig, PrimerError, Result, SeqTarget};
+use primerdesign_core::{
+    Bounds, Chemistry, DesignConfig, Junction, JunctionMode, JunctionRule, PrimerError, Result,
+    SeqTarget,
+};
 
 /// Longest line accepted.
 const MAX_LINE: usize = 16 << 20;
@@ -151,6 +154,24 @@ fn intervals(
         .collect()
 }
 
+/// The junctions of `SEQUENCE_OVERLAP_JUNCTION_LIST`. As in Primer3 each value
+/// is the index of the base before the junction.
+fn junctions(value: &str, first_base: usize, max: usize) -> Result<Vec<Junction>> {
+    items("junction", value, max)?
+        .map(|item| {
+            let before: usize = number("SEQUENCE_OVERLAP_JUNCTION_LIST", item)?;
+            let position = before
+                .checked_sub(first_base)
+                .and_then(|p| p.checked_add(1))
+                .ok_or_else(|| invalid(format!("junction {item} is outside the sequence")))?;
+            Ok(Junction {
+                position,
+                intron_len: None,
+            })
+        })
+        .collect()
+}
+
 fn product_ranges(value: &str, max: usize) -> Result<Vec<RangeInclusive<usize>>> {
     items("product size", value, max)?
         .map(|item| {
@@ -192,6 +213,7 @@ impl Record {
         let mut num_return = None;
         let mut max_tm_difference = None;
         let mut unknown = Vec::new();
+        let (mut min_five_prime, mut min_three_prime) = (None, None);
         let first_base = match self.get("PRIMER_FIRST_BASE_INDEX") {
             Some(v) => number("PRIMER_FIRST_BASE_INDEX", v)?,
             None => 0,
@@ -217,6 +239,15 @@ impl Record {
                 }
                 "SEQUENCE_INTRON_LIST" => {
                     target.introns = intervals("intron", value, first_base, max)?;
+                }
+                "SEQUENCE_OVERLAP_JUNCTION_LIST" => {
+                    target.junctions = junctions(value, first_base, max)?;
+                }
+                "PRIMER_MIN_5_PRIME_OVERLAP_OF_JUNCTION" => {
+                    min_five_prime = Some(number(tag, value)?);
+                }
+                "PRIMER_MIN_3_PRIME_OVERLAP_OF_JUNCTION" => {
+                    min_three_prime = Some(number(tag, value)?);
                 }
                 "SEQUENCE_INCLUDED_REGION" => {
                     let mut region = intervals("included", value, first_base, 1)?;
@@ -256,6 +287,18 @@ impl Record {
                 "PRIMER_DMSO_FACTOR" => chemistry.dmso_factor = finite(tag, value)?,
                 _ => unknown.push(tag.to_owned()),
             }
+        }
+        // A list of junctions asks for primers across them; the two minima alone
+        // change only a rule asked for elsewhere.
+        if !target.junctions.is_empty() {
+            config
+                .junction_rule
+                .get_or_insert_with(|| JunctionRule::new(JunctionMode::Span))
+                .mode = JunctionMode::Span;
+        }
+        if let Some(rule) = &mut config.junction_rule {
+            rule.min_five_prime = min_five_prime.unwrap_or(rule.min_five_prime);
+            rule.min_three_prime = min_three_prime.unwrap_or(rule.min_three_prime);
         }
         // An optimum the record does not give follows its bounds.
         if self

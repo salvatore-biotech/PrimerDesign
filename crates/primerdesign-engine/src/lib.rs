@@ -23,7 +23,7 @@ mod settings;
 pub use cache::{CompactPairEval, PairCache};
 pub use candidate::{Candidate, OligoStats};
 pub use library::{DEFAULT_MAX_LIBRARY_SCORE, MisprimingLibrary};
-pub use pairs::{DesignResult, Designer, PairStats, PrimerPair, Sites};
+pub use pairs::{DesignResult, Designer, JunctionSite, JunctionUse, PairStats, PrimerPair, Sites};
 pub use probe::Probe;
 pub use quality::{Complementarity, Quality, complementarity};
 pub use saddle::{Multiplex, SaddleSettings, badness, optimize_multiplex};

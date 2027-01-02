@@ -1,0 +1,23 @@
+>Feature ref|NC_000017.11|
+19070	18957	mRNA
+8202	8101
+7983	7962
+7852	7574
+6816	6633
+6551	6439
+5870	5761
+5417	5281
+5188	5115
+2295	2189
+1270	1
+			product	tumor protein p53, transcript variant 1
+			transcript_id	ref|NM_000546.6|
+6824	6633	mRNA
+6551	6439
+5870	5761
+5417	5281
+5188	5115
+2295	2189
+1270	1
+			product	tumor protein p53, transcript variant 5
+			transcript_id	ref|NM_001126115.2|

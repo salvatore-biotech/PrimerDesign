@@ -2,7 +2,16 @@
 
 use std::ops::Range;
 
-use crate::{DesignConfig, DnaSequence, PrimerError, Result};
+use crate::{DesignConfig, DnaSequence, JunctionMode, JunctionRule, PrimerError, Result};
+
+/// Where two exons meet in a transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Junction {
+    /// The junction lies between bases `position - 1` and `position`.
+    pub position: usize,
+    /// Length of the intron removed there; `None` if unknown.
+    pub intron_len: Option<usize>,
+}
 
 /// A template as supplied by the caller. Coordinates are 0-based, end-exclusive.
 /// It is never modified: [`SeqTarget::normalize`] returns a new value.
@@ -20,6 +29,8 @@ pub struct SeqTarget {
     pub excluded: Vec<Range<usize>>,
     /// Intron positions.
     pub introns: Vec<Range<usize>>,
+    /// Exon junctions, if the sequence is a transcript.
+    pub junctions: Vec<Junction>,
 }
 
 /// A non-fatal inconsistency found while normalizing.
@@ -51,6 +62,8 @@ pub struct NormalizedTarget {
     pub excluded: Vec<Range<usize>>,
     /// Introns sorted by start.
     pub introns: Vec<Range<usize>>,
+    /// Exon junctions sorted by position, without duplicates.
+    pub junctions: Vec<Junction>,
     /// Non-fatal findings.
     pub warnings: Vec<Warning>,
 }
@@ -73,6 +86,13 @@ impl SeqTarget {
                     max: config.max_intervals,
                 });
             }
+        }
+        if self.junctions.len() > config.max_intervals {
+            return Err(PrimerError::TooManyIntervals {
+                what: "junction",
+                count: self.junctions.len(),
+                max: config.max_intervals,
+            });
         }
         let len = self.sequence.len();
         if len < config.primer_len.min {
@@ -100,7 +120,54 @@ impl SeqTarget {
         for (what, list) in lists {
             list.iter().try_for_each(|r| check(what, r))?;
         }
+        self.check_junctions(config.junction_rule)
+    }
+
+    fn check_junctions(&self, rule: Option<JunctionRule>) -> Result<()> {
+        let invalid = |reason: String| PrimerError::InvalidParameter {
+            name: "junctions",
+            reason,
+        };
+        let len = self.sequence.len();
+        let sorted = self.sorted_junctions();
+        if let Some(j) = sorted.iter().find(|j| j.position == 0 || j.position >= len) {
+            return Err(invalid(format!(
+                "position {} is not inside a sequence of {len} nt",
+                j.position
+            )));
+        }
+        if let Some(pair) = sorted.windows(2).find(|p| p[0].position == p[1].position) {
+            return Err(invalid(format!(
+                "position {} is given with different introns",
+                pair[0].position
+            )));
+        }
+        let Some(rule) = rule else {
+            return Ok(());
+        };
+        if sorted.is_empty() {
+            return Err(invalid("no exon junctions given".into()));
+        }
+        let longest = sorted.iter().filter_map(|j| j.intron_len).max();
+        if rule.mode == JunctionMode::Intron && longest.is_none_or(|l| l < rule.min_intron) {
+            let found = longest.map_or_else(
+                || "the intron lengths are unknown".to_owned(),
+                |l| format!("the longest known intron has {l} bp"),
+            );
+            return Err(invalid(format!(
+                "no intron of at least {} bp: {found}; let a primer span a junction instead",
+                rule.min_intron
+            )));
+        }
         Ok(())
+    }
+
+    /// Sorted by position, exact duplicates removed.
+    fn sorted_junctions(&self) -> Vec<Junction> {
+        let mut junctions = self.junctions.clone();
+        junctions.sort_by_key(|j| (j.position, j.intron_len));
+        junctions.dedup();
+        junctions
     }
 
     /// Step 0 is validation; only then are coordinates normalized.
@@ -149,6 +216,7 @@ impl SeqTarget {
             targets: sorted(&self.targets),
             excluded,
             introns: sorted(&self.introns),
+            junctions: self.sorted_junctions(),
             warnings,
         })
     }

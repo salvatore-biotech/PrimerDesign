@@ -1,0 +1,14 @@
+LOCUS       NC_000017              19070 bp    DNA     linear   CON 12-NOV-2026
+DEFINITION  Homo sapiens chromosome 17, GRCh38.p14 Primary Assembly.
+VERSION     NC_000017.11
+FEATURES             Location/Qualifiers
+     mRNA            complement(join(1..1270,2189..2295,5115..5188,5281..5417,
+                     5761..5870,6439..6551,6633..6816,7574..7852,7962..7983,
+                     8101..8202,18957..19070))
+                     /gene="TP53"
+                     /transcript_id="NM_000546.6"
+     mRNA            complement(join(1..1270,2189..2295,5115..5188,5281..5417,
+                     5761..5870,6439..6551,6633..6824))
+                     /gene="TP53"
+                     /transcript_id="NM_001126115.2"
+//

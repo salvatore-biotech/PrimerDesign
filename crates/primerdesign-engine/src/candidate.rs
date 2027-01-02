@@ -1,7 +1,7 @@
 //! Single primers: generation and the hard filters, cheapest first.
 
 use primerdesign_core::{
-    Base, Chemistry, DesignConfig, NormalizedTarget, PrimerError, Result, TmModel,
+    Base, Chemistry, DesignConfig, JunctionRule, NormalizedTarget, PrimerError, Result, TmModel,
 };
 use primerdesign_dp::{AlignMode, EnergyModel, ThalScratchpad};
 use primerdesign_masker::{Mask, SnpSet};
@@ -46,6 +46,8 @@ impl Candidate {
 pub struct OligoStats {
     /// Windows examined.
     pub considered: u64,
+    /// No pair could meet the junction rule with it.
+    pub junction: u64,
     /// Overlaps an excluded region or an intron.
     pub excluded_region: u64,
     /// Holds a degenerate base or `N`.
@@ -82,6 +84,7 @@ pub struct OligoStats {
 impl OligoStats {
     fn add(&mut self, o: &Self) {
         self.considered += o.considered;
+        self.junction += o.junction;
         self.excluded_region += o.excluded_region;
         self.ambiguous += o.ambiguous;
         self.gc += o.gc;
@@ -135,6 +138,39 @@ pub(crate) fn primer_into(
         Side::Left => out.extend_from_slice(region),
         Side::Right => out.extend(region.iter().rev().map(|b| b.complement())),
     }
+}
+
+/// Which windows one pass over the template looks at.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Pass<'a> {
+    /// Every window.
+    All,
+    /// Only those that span a junction: the others are left to a second pass.
+    Spanning,
+    /// Those with an anchor where the rest of a pair must be, the sorted
+    /// `anchors`; with `second`, the spanning windows were already looked at.
+    Reaching { anchors: &'a [usize], second: bool },
+}
+
+/// Whether a primer of `side` covering `range` spans one of the junctions of
+/// `target`.
+pub(crate) fn spans(
+    rule: &JunctionRule,
+    target: &NormalizedTarget,
+    range: &std::ops::Range<usize>,
+    side: Side,
+) -> bool {
+    let junctions = &target.junctions;
+    // The first junction far enough from the start decides.
+    let low = range.start.saturating_add(match side {
+        Side::Left => rule.min_five_prime,
+        Side::Right => rule.min_three_prime,
+    });
+    let first = junctions.partition_point(|j| j.position < low);
+    junctions.get(first).is_some_and(|j| match side {
+        Side::Left => rule.spans_left(range, j.position),
+        Side::Right => rule.spans_right(range, j.position),
+    })
 }
 
 /// Everything the filters need, shared by all workers.
@@ -203,12 +239,47 @@ impl Context<'_> {
         overlaps(&self.target.excluded) || overlaps(self.introns)
     }
 
-    /// Candidates starting at `start`, shortest first.
+    /// Whether `pass` looks at this window at all.
+    fn in_pass(&self, range: &std::ops::Range<usize>, side: Side, pass: Pass<'_>) -> bool {
+        let spanning = || {
+            self.config
+                .junction_rule
+                .is_some_and(|rule| spans(&rule, self.target, range, side))
+        };
+        match pass {
+            Pass::All | Pass::Reaching { second: false, .. } => true,
+            Pass::Spanning => spanning(),
+            Pass::Reaching { second: true, .. } => !spanning(),
+        }
+    }
+
+    /// Whether an anchor lies where a pair with this primer needs one: after a
+    /// forward primer, before a reverse one, within the largest product.
+    fn reaches(&self, range: &std::ops::Range<usize>, side: Side, anchors: &[usize]) -> bool {
+        let sizes = &self.config.product_size_ranges;
+        let longest = sizes.iter().map(|r| *r.end()).max().unwrap_or(0);
+        let shortest = self.config.primer_len.min;
+        let (low, high) = match side {
+            Side::Left => (
+                range.end,
+                range.start.saturating_add(longest).saturating_sub(shortest),
+            ),
+            Side::Right => (
+                range.end.saturating_add(shortest).saturating_sub(longest),
+                range.start,
+            ),
+        };
+        let first = anchors.partition_point(|&a| a < low);
+        anchors.get(first).is_some_and(|&a| a <= high)
+    }
+
+    /// Candidates of `pass` starting at `start`, shortest first.
     pub(crate) fn at(
         &self,
         worker: &mut Worker,
         start: usize,
         side: Side,
+        pass: Pass<'_>,
     ) -> Result<(Vec<Candidate>, OligoStats)> {
         let mut found = Vec::new();
         let mut stats = OligoStats::default();
@@ -217,8 +288,11 @@ impl Context<'_> {
             if range.end > self.target.included.end {
                 break;
             }
+            if !self.in_pass(&range, side, pass) {
+                continue;
+            }
             stats.considered += 1;
-            if let Some(candidate) = self.evaluate(worker, range, side, &mut stats)? {
+            if let Some(candidate) = self.evaluate(worker, range, side, pass, &mut stats)? {
                 found.push(candidate);
             }
         }
@@ -262,6 +336,7 @@ impl Context<'_> {
         worker: &mut Worker,
         range: std::ops::Range<usize>,
         side: Side,
+        pass: Pass<'_>,
         stats: &mut OligoStats,
     ) -> Result<Option<Candidate>> {
         macro_rules! reject {
@@ -269,6 +344,11 @@ impl Context<'_> {
                 stats.$field += 1;
                 return Ok(None);
             }};
+        }
+        if let Pass::Reaching { anchors, .. } = pass {
+            if !self.reaches(&range, side, anchors) {
+                reject!(junction);
+            }
         }
         if self.blocked(&range) {
             reject!(excluded_region);

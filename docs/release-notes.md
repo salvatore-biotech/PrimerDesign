@@ -1,10 +1,10 @@
-Pairs are now good primers as well as unique ones.
+Primers for qPCR that amplify the cDNA and not genomic DNA.
 
-- **Tm as Primer-BLAST shows it.** The Tm limits are judged at 50 mM Na⁺, 1.5 mM Mg²⁺, 0.6 mM dNTP and 50 nM primer. With the qPCR settings the old Tm, computed in the master mix, looked about 3.5 °C higher. *qPCR settings* now ask for 59 to 61 °C, at most 1 °C apart. The Tm in your mix is in the details of each pair.
-- **No palindromes or sticky 3' ends.** Self-complementarity is at most 4 (2 at the 3' end), complementarity between the two primers at most 5 (2 at the 3' end), on the scale Primer-BLAST uses.
-- **At most 3 G/C in the last 5 bases**, and at least one at the very end.
-- These rules also decide the ranking, with GC close to 50 %. The values are in the details of each pair, in the TSV file and in the PDF.
-- The genome check is unchanged. Where no pair meets every rule, the app relaxes one step at a time and says what it relaxed.
+- **Exon junctions (mRNA).** New group in the app: ask that a primer span an exon-exon junction (the better choice for qPCR), or that a long intron lie between the primers (at least 1000 bp by default). A fast polymerase can cross a short intron, so the second is weaker.
+- **Junctions from an accession.** Paste the whole transcript with its FASTA header, or type the accession: RefSeq (`NM_004994.3`) is looked up at NCBI, Ensembl (`ENST…`) at Ensembl. Only the accession is sent. A GFF3 or GenBank file works without the network, and so does a typed list such as `157:801, 390:384`.
+- Each pair says which junction its primers span, the amplicon map marks the junctions, and the TSV file and the printed sheet list them.
+- With a genome chosen, the junction rule also judges the chromosomes, so that processed pseudogenes are not accepted as your target.
+- Command line: `--annotation` and `--junctions span|intron`. Boulder input accepts `SEQUENCE_OVERLAP_JUNCTION_LIST`.
 
 Download one file under **Assets** and open it:
 

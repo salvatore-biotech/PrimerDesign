@@ -3,11 +3,14 @@
 
 #![allow(clippy::single_range_in_vec_init)] // lists that hold one range
 
-use primerdesign_core::{Base, Chemistry, DesignConfig, DnaSequence, SeqTarget, Warning};
+use primerdesign_core::{
+    Base, Chemistry, DesignConfig, DnaSequence, Junction, JunctionMode, JunctionRule, SeqTarget,
+    Warning,
+};
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel, ThalScratchpad};
 use primerdesign_engine::{
-    Designer, EngineSettings, HairpinLimit, Objective, OligoStats, PairStats, PrimerPair, Quality,
-    Sites,
+    Conflict, Designer, EngineSettings, HairpinLimit, JunctionSite, Objective, OligoStats,
+    PairStats, PrimerPair, Quality, Sites, select_pairs,
 };
 use primerdesign_masker::{Mask, SnpSet};
 use primerdesign_thermo::{DuplexThermo, T37_KELVIN, nearest_neighbor};
@@ -44,6 +47,36 @@ fn score(a: &[Base], b: &[Base], local: bool) -> usize {
     }
     let rows = if local { &h[..] } else { &h[a.len()..] };
     rows.iter().flatten().copied().max().unwrap_or(0).max(0) as usize
+}
+
+/// Whether a primer over `start..end` of `side` spans one of the junctions.
+fn spans(s: &Scenario, side: usize, start: usize, end: usize) -> bool {
+    let Some(rule) = s.config.junction_rule else {
+        return false;
+    };
+    s.template.junctions.iter().any(|j| {
+        let (before, after) = (
+            j.position as isize - start as isize,
+            end as isize - j.position as isize,
+        );
+        let (five, three) = if side == 0 {
+            (before, after)
+        } else {
+            (after, before)
+        };
+        five >= rule.min_five_prime as isize && three >= rule.min_three_prime as isize
+    })
+}
+
+fn long_introns(s: &Scenario) -> Vec<usize> {
+    let least = s.config.junction_rule.map_or(usize::MAX, |r| r.min_intron);
+    let long = |j: &&Junction| j.intron_len.is_some_and(|l| l >= least);
+    s.template
+        .junctions
+        .iter()
+        .filter(long)
+        .map(|j| j.position)
+        .collect()
 }
 
 struct Primer {
@@ -102,145 +135,188 @@ fn expected(s: &Scenario) -> Expected {
             - GAS_CONSTANT * (chemistry.dna_nm * 1e-9 / 4.0).ln();
         dh - (ta + KELVIN_OFFSET) * ds / 1000.0
     };
-    for side in 0..2 {
-        let st = &mut stats[side];
-        for start in 0..n {
-            for len in s.config.primer_len.min..=s.config.primer_len.max {
-                let end = start + len;
-                if end > n {
-                    break;
+    let mode = s.config.junction_rule.map(|r| r.mode);
+    let sizes = &s.config.product_size_ranges;
+    let longest = sizes.iter().map(|r| *r.end()).max().unwrap();
+    let shortest = s.config.primer_len.min;
+    // With the span mode, the primers that span come first: what they leave
+    // behind decides which others can be used.
+    let passes: &[u8] = if mode == Some(JunctionMode::Span) {
+        &[1, 2]
+    } else {
+        &[0]
+    };
+    // Where the other primer must be, by side of the primer in hand.
+    let mut anchors = [long_introns(s), long_introns(s)];
+    for &pass in passes {
+        if pass == 2 {
+            anchors = [
+                primers[1].iter().map(|p: &Primer| p.start).collect(),
+                primers[0].iter().map(|p: &Primer| p.end).collect(),
+            ];
+        }
+        for side in 0..2 {
+            let st = &mut stats[side];
+            for start in 0..n {
+                for len in s.config.primer_len.min..=s.config.primer_len.max {
+                    let end = start + len;
+                    if end > n {
+                        break;
+                    }
+                    if (pass == 1 && !spans(s, side, start, end))
+                        || (pass == 2 && spans(s, side, start, end))
+                    {
+                        continue;
+                    }
+                    st.considered += 1;
+                    let reached = anchors[side].iter().any(|&a| {
+                        if side == 0 {
+                            a >= end && a + shortest <= start + longest
+                        } else {
+                            a <= start && a + longest >= end + shortest
+                        }
+                    });
+                    if (pass == 2 || mode == Some(JunctionMode::Intron)) && !reached {
+                        st.junction += 1;
+                        continue;
+                    }
+                    let touches = |list: &[std::ops::Range<usize>]| {
+                        list.iter().any(|r| r.start < end && start < r.end)
+                    };
+                    if touches(&s.template.excluded) || touches(&s.template.introns) {
+                        st.excluded_region += 1;
+                        continue;
+                    }
+                    let region = &template[start..end];
+                    let primer: Vec<Base> = if side == 0 {
+                        region.to_vec()
+                    } else {
+                        region.iter().rev().map(|b| b.complement()).collect()
+                    };
+                    let gc = primer
+                        .iter()
+                        .filter(|b| matches!(b, Base::G | Base::C))
+                        .count() as f64
+                        * 100.0
+                        / len as f64;
+                    if gc < s.config.min_gc_percent || gc > s.config.max_gc_percent {
+                        st.gc += 1;
+                        continue;
+                    }
+                    // The 3' bases, read from the template: the reverse primer
+                    // ends at the left edge of its region, on the other strand.
+                    let clamp = s.config.gc_clamp;
+                    let three_prime = if side == 0 {
+                        &template[end - clamp..end]
+                    } else {
+                        &template[start..start + clamp]
+                    };
+                    if three_prime.iter().any(|b| matches!(b, Base::A | Base::T)) {
+                        st.gc_clamp += 1;
+                        continue;
+                    }
+                    let end_gc = primer[len - 5..]
+                        .iter()
+                        .filter(|b| matches!(b, Base::G | Base::C))
+                        .count();
+                    if quality.is_some_and(|q| end_gc > q.max_end_gc) {
+                        st.end_gc += 1;
+                        continue;
+                    }
+                    if primer
+                        .windows(s.config.max_poly_x + 1)
+                        .any(|w| w.iter().all(|&b| b == w[0]))
+                    {
+                        st.poly_x += 1;
+                        continue;
+                    }
+                    let thermo = DuplexThermo::new(&primer, &chemistry).unwrap();
+                    let tm = DuplexThermo::new(&primer, tm_chemistry).unwrap().tm_c();
+                    if tm < s.config.tm_c.min || tm > s.config.tm_c.max {
+                        st.tm += 1;
+                        continue;
+                    }
+                    let masked = if side == 0 {
+                        s.mask.forward[end - 1]
+                    } else {
+                        s.mask.reverse[start]
+                    };
+                    if masked {
+                        st.masked += 1;
+                        continue;
+                    }
+                    let variant = if side == 0 {
+                        s.snps.overlaps(end - s.settings.snp_three_prime_bases..end)
+                    } else {
+                        s.snps
+                            .overlaps(start..start + s.settings.snp_three_prime_bases)
+                    };
+                    if variant {
+                        st.snp += 1;
+                        continue;
+                    }
+                    let tail = nearest_neighbor(&primer[len - 5..])
+                        .unwrap()
+                        .delta_g(T37_KELVIN);
+                    if s.settings.min_end_stability_dg.is_some_and(|l| tail < l) {
+                        st.end_stability += 1;
+                        continue;
+                    }
+                    if quality.is_some_and(|q| {
+                        score(&primer, &primer, true) > q.max_self_any
+                            || score(&primer, &primer, false) > q.max_self_end
+                    }) {
+                        st.self_complementarity += 1;
+                        continue;
+                    }
+                    if fold
+                        .fold(&model, &primer)
+                        .unwrap()
+                        .is_some_and(|f| f.dg < s.settings.min_hairpin_dg)
+                        || hot.as_ref().is_some_and(|hot| {
+                            fold.fold(hot, &primer).unwrap().is_some_and(|f| f.dg < 0.0)
+                        })
+                    {
+                        st.hairpin += 1;
+                        continue;
+                    }
+                    if dimer(&primer, &primer, AlignMode::Any) < s.settings.min_dimer_dg
+                        || dimer(&primer, &primer, AlignMode::End3) < s.settings.min_end_dimer_dg
+                    {
+                        st.homodimer += 1;
+                        continue;
+                    }
+                    st.ok += 1;
+                    let distance = match (quality, s.settings.objective) {
+                        (None, Objective::DeltaGAtTa) => {
+                            (thermo.delta_g_at(ta).unwrap() - ideal).abs()
+                        }
+                        _ => (tm - s.config.tm_c.opt).abs(),
+                    };
+                    let gc_weight = quality.map_or(s.settings.gc_weight, |q| q.gc_weight);
+                    let flaws = quality.map_or(0.0, |q| {
+                        let above_two = |x: usize| x.saturating_sub(2) as f64;
+                        q.end_gc_weight * above_two(end_gc)
+                            + q.self_any_weight * above_two(score(&primer, &primer, true))
+                            + q.self_end_weight * score(&primer, &primer, false) as f64
+                    });
+                    primers[side].push(Primer {
+                        start,
+                        end,
+                        tm,
+                        penalty: distance
+                            + s.settings.length_weight
+                                * len.abs_diff(s.config.primer_len.opt) as f64
+                            + gc_weight * (gc - s.config.opt_gc_percent).abs()
+                            + flaws,
+                        sequence: primer,
+                    });
                 }
-                st.considered += 1;
-                let touches = |list: &[std::ops::Range<usize>]| {
-                    list.iter().any(|r| r.start < end && start < r.end)
-                };
-                if touches(&s.template.excluded) || touches(&s.template.introns) {
-                    st.excluded_region += 1;
-                    continue;
-                }
-                let region = &template[start..end];
-                let primer: Vec<Base> = if side == 0 {
-                    region.to_vec()
-                } else {
-                    region.iter().rev().map(|b| b.complement()).collect()
-                };
-                let gc = primer
-                    .iter()
-                    .filter(|b| matches!(b, Base::G | Base::C))
-                    .count() as f64
-                    * 100.0
-                    / len as f64;
-                if gc < s.config.min_gc_percent || gc > s.config.max_gc_percent {
-                    st.gc += 1;
-                    continue;
-                }
-                // The 3' bases, read from the template: the reverse primer
-                // ends at the left edge of its region, on the other strand.
-                let clamp = s.config.gc_clamp;
-                let three_prime = if side == 0 {
-                    &template[end - clamp..end]
-                } else {
-                    &template[start..start + clamp]
-                };
-                if three_prime.iter().any(|b| matches!(b, Base::A | Base::T)) {
-                    st.gc_clamp += 1;
-                    continue;
-                }
-                let end_gc = primer[len - 5..]
-                    .iter()
-                    .filter(|b| matches!(b, Base::G | Base::C))
-                    .count();
-                if quality.is_some_and(|q| end_gc > q.max_end_gc) {
-                    st.end_gc += 1;
-                    continue;
-                }
-                if primer
-                    .windows(s.config.max_poly_x + 1)
-                    .any(|w| w.iter().all(|&b| b == w[0]))
-                {
-                    st.poly_x += 1;
-                    continue;
-                }
-                let thermo = DuplexThermo::new(&primer, &chemistry).unwrap();
-                let tm = DuplexThermo::new(&primer, tm_chemistry).unwrap().tm_c();
-                if tm < s.config.tm_c.min || tm > s.config.tm_c.max {
-                    st.tm += 1;
-                    continue;
-                }
-                let masked = if side == 0 {
-                    s.mask.forward[end - 1]
-                } else {
-                    s.mask.reverse[start]
-                };
-                if masked {
-                    st.masked += 1;
-                    continue;
-                }
-                let variant = if side == 0 {
-                    s.snps.overlaps(end - s.settings.snp_three_prime_bases..end)
-                } else {
-                    s.snps
-                        .overlaps(start..start + s.settings.snp_three_prime_bases)
-                };
-                if variant {
-                    st.snp += 1;
-                    continue;
-                }
-                let tail = nearest_neighbor(&primer[len - 5..])
-                    .unwrap()
-                    .delta_g(T37_KELVIN);
-                if s.settings.min_end_stability_dg.is_some_and(|l| tail < l) {
-                    st.end_stability += 1;
-                    continue;
-                }
-                if quality.is_some_and(|q| {
-                    score(&primer, &primer, true) > q.max_self_any
-                        || score(&primer, &primer, false) > q.max_self_end
-                }) {
-                    st.self_complementarity += 1;
-                    continue;
-                }
-                if fold
-                    .fold(&model, &primer)
-                    .unwrap()
-                    .is_some_and(|f| f.dg < s.settings.min_hairpin_dg)
-                    || hot.as_ref().is_some_and(|hot| {
-                        fold.fold(hot, &primer).unwrap().is_some_and(|f| f.dg < 0.0)
-                    })
-                {
-                    st.hairpin += 1;
-                    continue;
-                }
-                if dimer(&primer, &primer, AlignMode::Any) < s.settings.min_dimer_dg
-                    || dimer(&primer, &primer, AlignMode::End3) < s.settings.min_end_dimer_dg
-                {
-                    st.homodimer += 1;
-                    continue;
-                }
-                st.ok += 1;
-                let distance = match (quality, s.settings.objective) {
-                    (None, Objective::DeltaGAtTa) => (thermo.delta_g_at(ta).unwrap() - ideal).abs(),
-                    _ => (tm - s.config.tm_c.opt).abs(),
-                };
-                let gc_weight = quality.map_or(s.settings.gc_weight, |q| q.gc_weight);
-                let flaws = quality.map_or(0.0, |q| {
-                    let above_two = |x: usize| x.saturating_sub(2) as f64;
-                    q.end_gc_weight * above_two(end_gc)
-                        + q.self_any_weight * above_two(score(&primer, &primer, true))
-                        + q.self_end_weight * score(&primer, &primer, false) as f64
-                });
-                primers[side].push(Primer {
-                    start,
-                    end,
-                    tm,
-                    penalty: distance
-                        + s.settings.length_weight * len.abs_diff(s.config.primer_len.opt) as f64
-                        + gc_weight * (gc - s.config.opt_gc_percent).abs()
-                        + flaws,
-                    sequence: primer,
-                });
             }
         }
+    }
+    for side in &mut primers {
+        side.sort_by_key(|p| (p.start, p.end));
     }
     let mut pairs = PairStats::default();
     let mut valid = Vec::new();
@@ -258,6 +334,12 @@ fn expected(s: &Scenario) -> Expected {
             else {
                 continue;
             };
+            if mode == Some(JunctionMode::Span)
+                && !spans(s, 0, l.start, l.end)
+                && !spans(s, 1, r.start, r.end)
+            {
+                continue;
+            }
             pairs.considered += 1;
             let inside = |t: &std::ops::Range<usize>| l.end <= t.start && t.end <= r.start;
             if l.end > r.start
@@ -265,6 +347,12 @@ fn expected(s: &Scenario) -> Expected {
                 || (!s.template.introns.is_empty() && !s.template.introns.iter().any(inside))
             {
                 pairs.geometry += 1;
+                continue;
+            }
+            if mode == Some(JunctionMode::Intron)
+                && !long_introns(s).iter().any(|&j| l.end <= j && j <= r.start)
+            {
+                pairs.junction += 1;
                 continue;
             }
             // The engine stores Tm in single precision.
@@ -510,4 +598,160 @@ fn quality_rules_match_the_brute_force() {
             assert!(st.end_gc > 0 && st.self_complementarity > 0, "{st:?}");
         }
     }
+}
+
+fn junctions(list: &[(usize, usize)]) -> Vec<Junction> {
+    let junction = |&(position, intron): &(usize, usize)| Junction {
+        position,
+        intron_len: Some(intron),
+    };
+    list.iter().map(junction).collect()
+}
+
+/// Sparse and dense junctions, introns long and short.
+fn ruled(seed: u64, mode: JunctionMode) -> Scenario {
+    let mut s = scenario(420, seed);
+    s.config.product_size_ranges = vec![80..=90, 60..=100];
+    s.config.junction_rule = Some(JunctionRule::new(mode));
+    s.settings.range_priority_penalty = 0.5;
+    s.template.junctions = if seed % 2 == 0 {
+        junctions(&[(130, 2000), (300, 90)])
+    } else {
+        let dense: Vec<_> = (1..14)
+            .map(|i| (i * 29, if i % 3 == 0 { 1000 } else { 999 }))
+            .collect();
+        junctions(&dense)
+    };
+    s
+}
+
+#[test]
+fn junction_rules_match_the_brute_force() {
+    for mode in [JunctionMode::Span, JunctionMode::Intron] {
+        for seed in [1, 2] {
+            let mut s = ruled(seed, mode);
+            if seed == 2 {
+                s.template.excluded = vec![200..210];
+                s.config.max_poly_x = 3;
+            }
+            let (want, pairs) = check(&s);
+            assert!(!pairs.is_empty(), "{mode:?} {seed}");
+            assert!(
+                want.stats.iter().all(|st| st.junction > 0),
+                "{:?}",
+                want.stats
+            );
+            // With one long intron every surviving primer is on its own side of
+            // it; with several, some pairs have none between them.
+            if mode == JunctionMode::Intron && seed == 1 {
+                assert!(want.pairs.junction > 0);
+            }
+            for pair in pairs {
+                let sites: Vec<_> = pair.junctions.iter().map(|j| j.by).collect();
+                if mode == JunctionMode::Span {
+                    let left = spans(&s, 0, pair.left.range().start, pair.left.range().end);
+                    let right = spans(&s, 1, pair.right.range().start, pair.right.range().end);
+                    assert_eq!(left, sites.contains(&JunctionSite::Left));
+                    assert_eq!(right, sites.contains(&JunctionSite::Right));
+                    assert!(left || right);
+                } else {
+                    assert!(pair.junctions.iter().any(|j| {
+                        j.by == JunctionSite::Between && j.junction.intron_len >= Some(1000)
+                    }));
+                }
+            }
+        }
+    }
+}
+
+/// Generating around the junctions, and searching lazily, gives what filtering
+/// every pair afterwards would.
+#[test]
+fn junction_rules_equal_filtering_every_pair() {
+    for mode in [JunctionMode::Span, JunctionMode::Intron] {
+        let mut answered = 0;
+        for seed in 11..17 {
+            let s = ruled(seed, mode);
+            let unruled = Scenario {
+                config: DesignConfig {
+                    junction_rule: None,
+                    ..s.config.clone()
+                },
+                ..ruled(seed, mode)
+            };
+            let long = long_introns(&s);
+            let valid: Vec<_> = expected(&unruled)
+                .valid
+                .into_iter()
+                .filter(|v| match mode {
+                    JunctionMode::Span => spans(&s, 0, v.1, v.2) || spans(&s, 1, v.3, v.4),
+                    JunctionMode::Intron => long.iter().any(|&j| v.2 <= j && j <= v.3),
+                })
+                .collect();
+            let settings = EngineSettings {
+                pool_size: 10_000,
+                ..s.settings.clone()
+            };
+            assert!(valid.len() < 10_000);
+            let conflicts: Vec<Conflict> = valid
+                .iter()
+                .map(|v| Conflict {
+                    left: v.2 - 1,
+                    right: v.3,
+                    penalty: v.0,
+                })
+                .collect();
+            let best = select_pairs(
+                &conflicts,
+                settings.num_return,
+                settings.min_three_prime_distance,
+            );
+            assert!(best.optimal);
+            let sites = Sites {
+                mask: Some(&s.mask),
+                snps: Some(&s.snps),
+                ..Sites::default()
+            };
+            let got = Designer::new(&s.config, &Chemistry::default(), &settings)
+                .unwrap()
+                .design(&s.template, sites, None)
+                .unwrap();
+            assert_eq!(got.pairs.len(), best.chosen.len(), "{mode:?} {seed}");
+            let total: f64 = got.pairs.iter().map(|p| p.penalty).sum();
+            let wanted: f64 = best.chosen.iter().map(|&i| valid[i].0).sum();
+            assert!((total - wanted).abs() < 1e-6, "{mode:?} {seed}");
+            for pair in &got.pairs {
+                let (l, r) = (pair.left.range(), pair.right.range());
+                let key = (l.start, l.end, r.start, r.end);
+                assert!(valid.iter().any(|v| (v.1, v.2, v.3, v.4) == key));
+            }
+            answered += usize::from(!got.pairs.is_empty());
+        }
+        assert!(answered >= 5, "{mode:?} {answered}");
+    }
+}
+
+#[test]
+fn junction_rules_need_junctions_they_can_use() {
+    let mut s = ruled(2, JunctionMode::Intron);
+    for list in [
+        Vec::new(),
+        junctions(&[(100, 999)]),
+        junctions(&[(0, 2000)]),
+    ] {
+        s.template.junctions = list;
+        assert!(s.template.validate(&s.config).is_err());
+    }
+    s.template.junctions = junctions(&[(100, 2000), (100, 2001)]);
+    assert!(s.template.validate(&s.config).is_err());
+    s.template.junctions = junctions(&[(100, 2000), (100, 2000)]);
+    assert_eq!(s.template.normalize(&s.config).unwrap().junctions.len(), 1);
+    let rule = JunctionRule::new(JunctionMode::Span);
+    // 7 bases 5' of the junction and 4 3' of it: exactly enough.
+    assert!(rule.spans_left(&(93..104), 100));
+    assert!(!rule.spans_left(&(94..104), 100));
+    assert!(!rule.spans_left(&(93..103), 100));
+    assert!(rule.spans_right(&(96..107), 100));
+    assert!(!rule.spans_right(&(97..107), 100));
+    assert!(!rule.spans_right(&(96..106), 100));
 }

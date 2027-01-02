@@ -3,19 +3,20 @@
 //!
 //! Positions crossing this boundary are 1-based and include both ends.
 
+pub mod exons;
 pub mod genomes;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use primerdesign_core::{
-    Base, Bounds, Chemistry, DesignConfig, DnaSequence, PolymeraseProfile, PrimerError,
-    ProbeConfig, Result, SeqTarget, Warning,
+    Base, Bounds, Chemistry, DesignConfig, DnaSequence, Junction, JunctionMode, JunctionRule,
+    PolymeraseProfile, PrimerError, ProbeConfig, Result, SeqTarget, Warning,
 };
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel, ThalScratchpad};
 use primerdesign_engine::{
-    DEFAULT_MAX_LIBRARY_SCORE, Designer, EngineSettings, MisprimingLibrary, OligoStats, Quality,
-    Sites, complementarity,
+    DEFAULT_MAX_LIBRARY_SCORE, Designer, EngineSettings, JunctionSite, MisprimingLibrary,
+    OligoStats, Quality, Sites, complementarity,
 };
 use primerdesign_masker::Genome;
 use primerdesign_thermo::{DuplexThermo, Melting};
@@ -84,6 +85,10 @@ pub struct DesignRequest {
     /// Reference genome or transcriptome; the caller loads it.
     #[serde(default)]
     pub reference: Option<Reference>,
+    /// Keep genomic DNA out by the exon junctions of the sequence; the caller
+    /// finds them with [`exons::resolve`].
+    #[serde(default)]
+    pub junctions: Option<exons::JunctionRequest>,
 }
 
 /// Constraints of the probe; the rest are the engine defaults.
@@ -117,6 +122,17 @@ pub struct ProbeOut {
     pub tm: f64,
     /// GC %.
     pub gc: f64,
+}
+
+/// A junction of the template that a pair uses.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct JunctionOut {
+    /// Last base of the exon before it.
+    pub position: usize,
+    /// Length of the intron; `None` if unknown.
+    pub intron_len: Option<usize>,
+    /// `left` or `right` primer across it, or `between` the two.
+    pub by: String,
 }
 
 /// A designed pair.
@@ -155,6 +171,9 @@ pub struct Pair {
     pub cross: [usize; 2],
     /// G/C among the last five bases of both primers.
     pub end_gc: [usize; 2],
+    /// Junctions under or between the primers, if any were given.
+    #[serde(default)]
+    pub junctions: Vec<JunctionOut>,
 }
 
 /// Outcome of a run.
@@ -177,6 +196,9 @@ pub struct DesignResponse {
     pub transcripts: bool,
     /// Rejection counts: forward, reverse, pairs.
     pub explain: [String; 3],
+    /// Last base of each exon that another follows, if junctions were asked
+    /// about.
+    pub junctions: Vec<usize>,
 }
 
 fn invalid(name: &'static str, reason: impl Into<String>) -> PrimerError {
@@ -281,7 +303,16 @@ fn explain(s: &OligoStats) -> String {
         s.ambiguous,
         s.ok,
         s.unchecked
-    )
+    ) + &junction_count(s.junction)
+}
+
+/// A counter only a junction rule raises, shown when it did.
+fn junction_count(count: u64) -> String {
+    if count == 0 {
+        String::new()
+    } else {
+        format!(", junction {count}")
+    }
 }
 
 /// Largest library text accepted.
@@ -356,11 +387,14 @@ fn traits(primer: &str, other: &str, chemistry: &Chemistry) -> Result<Traits> {
 
 /// Designs primer pairs under the quality rules, dropping those with
 /// unintended amplicons in `genome`. Rules are relaxed only if no pair is
-/// found, and a warning says so. Setting `cancel` stops the run.
+/// found, and a warning says so; the junction rule never is. `junctions` are
+/// those of the sequence, used only if the request asks about them. Setting
+/// `cancel` stops the run.
 pub fn design(
     request: &DesignRequest,
     cancel: &AtomicBool,
     genome: Option<&Genome>,
+    junctions: &[Junction],
 ) -> Result<DesignResponse> {
     let (id, template) = read_template(&request.sequence)?;
     let config = DesignConfig {
@@ -393,6 +427,10 @@ pub fn design(
             };
             probe
         }),
+        junction_rule: request.junctions.as_ref().map(|asked| JunctionRule {
+            min_intron: asked.min_intron,
+            ..JunctionRule::new(asked.mode.into())
+        }),
         ..DesignConfig::default()
     };
     let library = request.library.as_ref().map(read_library).transpose()?;
@@ -406,6 +444,9 @@ pub fn design(
         id: id.clone(),
         sequence: template.clone(),
         targets: read_targets(&request.targets)?,
+        junctions: config
+            .junction_rule
+            .map_or_else(Vec::new, |_| junctions.to_vec()),
         ..SeqTarget::default()
     };
     let sites = Sites {
@@ -469,7 +510,24 @@ pub fn design(
     if !result.selection_optimal {
         warnings.push("The selected pairs may not be the best possible.".into());
     }
-    if !result.pairs.is_empty() && result.pairs.iter().all(|p| p.in_reference == Some(false)) {
+    if let Some(rule) = config.junction_rule.filter(|_| result.pairs.is_empty()) {
+        let long = junctions
+            .iter()
+            .any(|j| j.intron_len.is_some_and(|len| len >= rule.min_intron));
+        let other = match rule.mode {
+            JunctionMode::Span if long => "“Long intron between the primers”",
+            JunctionMode::Span => "a wider range of Tm, GC or product size",
+            JunctionMode::Intron => "“A primer spans a junction”",
+        };
+        warnings.push(format!(
+            "No pair under this junction rule: you can try {other}."
+        ));
+    }
+    // With a junction rule that is the expected place for a cDNA.
+    if config.junction_rule.is_none()
+        && !result.pairs.is_empty()
+        && result.pairs.iter().all(|p| p.in_reference == Some(false))
+    {
         warnings.push(
             "The amplicons are not in the reference: wrong genome, or a cDNA split by introns?"
                 .into(),
@@ -494,16 +552,18 @@ pub fn design(
             explain(&result.right_stats),
             format!(
                 "considered {}, geometry {}, Tm difference {}, cross-dimer {}, no probe {}, \
-                 primers similar to library {}, {off_target}valid {}",
+                 primers similar to library {}, {off_target}valid {}{}",
                 p.considered,
                 p.geometry,
                 p.tm_difference,
                 p.heterodimer,
                 p.no_probe,
                 p.library_primers,
-                p.ok
+                p.ok,
+                junction_count(p.junction)
             ),
         ],
+        junctions: target.junctions.iter().map(|j| j.position).collect(),
         pairs: result
             .pairs
             .into_iter()
@@ -527,6 +587,20 @@ pub fn design(
                     ta_c: p.ta_c,
                     cross_dg: p.cross_dimer_dg,
                     penalty: p.penalty,
+                    junctions: p
+                        .junctions
+                        .iter()
+                        .map(|used| JunctionOut {
+                            position: used.junction.position,
+                            intron_len: used.junction.intron_len,
+                            by: match used.by {
+                                JunctionSite::Left => "left",
+                                JunctionSite::Right => "right",
+                                JunctionSite::Between => "between",
+                            }
+                            .to_owned(),
+                        })
+                        .collect(),
                     probe: p.probe.map(|q| ProbeOut {
                         at: [q.start + 1, q.start + q.len],
                         reverse: q.reverse,
@@ -669,6 +743,25 @@ fn clean_name(name: &str) -> String {
     out
 }
 
+/// `left:157:801;amplicon:390:?`, as the command line writes it.
+fn listed(junctions: &[JunctionOut]) -> Result<String> {
+    let one = |j: &JunctionOut| {
+        let site = match j.by.as_str() {
+            "left" => "left",
+            "right" => "right",
+            "between" => "amplicon",
+            other => return Err(invalid("export", format!("unknown site {other:?}"))),
+        };
+        let intron = j.intron_len.map_or_else(|| "?".into(), |l| l.to_string());
+        Ok(format!("{site}:{}:{intron}", j.position))
+    };
+    Ok(junctions
+        .iter()
+        .map(one)
+        .collect::<Result<Vec<_>>>()?
+        .join(";"))
+}
+
 /// The text of an export: `csv` for oligo orders, `tsv` for the whole table,
 /// `fasta` for the primers.
 pub fn export(kind: &str, id: &str, pairs: &[Pair]) -> Result<String> {
@@ -710,8 +803,13 @@ pub fn export(kind: &str, id: &str, pairs: &[Pair]) -> Result<String> {
             out.push_str(
                 "\tforward_tm_mix\treverse_tm_mix\tforward_self_any\treverse_self_any\t\
                  forward_self_end\treverse_self_end\tcross_any\tcross_end\t\
-                 forward_end_gc\treverse_end_gc\n",
+                 forward_end_gc\treverse_end_gc",
             );
+            let junctions = pairs.iter().any(|p| !p.junctions.is_empty());
+            if junctions {
+                out.push_str("\tjunctions");
+            }
+            out.push('\n');
             for (i, p) in pairs.iter().enumerate() {
                 out.push_str(&format!(
                     "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{:.1}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.3}",
@@ -745,7 +843,7 @@ pub fn export(kind: &str, id: &str, pairs: &[Pair]) -> Result<String> {
                     out.push_str(&"\t".repeat(6));
                 }
                 out.push_str(&format!(
-                    "\t{:.2}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    "\t{:.2}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     p.reaction_tm[0],
                     p.reaction_tm[1],
                     p.self_any[0],
@@ -757,11 +855,19 @@ pub fn export(kind: &str, id: &str, pairs: &[Pair]) -> Result<String> {
                     p.end_gc[0],
                     p.end_gc[1]
                 ));
+                if junctions {
+                    out.push('\t');
+                    out.push_str(&listed(&p.junctions)?);
+                }
+                out.push('\n');
             }
             out
         }
         "fasta" => {
-            let mut out: String = oligos.map(|(name, s)| format!(">{name}\n{s}\n")).collect();
+            let mut out = String::new();
+            for (name, s) in oligos {
+                out.push_str(&format!(">{name}\n{s}\n"));
+            }
             for (i, p) in pairs.iter().enumerate() {
                 if let Some(q) = &p.probe {
                     out.push_str(&format!(">{id}_{}_P\n{}\n", i + 1, q.sequence));

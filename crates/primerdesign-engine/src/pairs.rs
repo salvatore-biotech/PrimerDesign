@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use primerdesign_core::{
-    Base, Chemistry, DesignConfig, NormalizedTarget, PrimerError, Result, SeqTarget, Warning,
+    Base, Chemistry, DesignConfig, Junction, JunctionMode, JunctionRule, NormalizedTarget,
+    PrimerError, Result, SeqTarget, Warning,
 };
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel};
 use primerdesign_masker::{Amplicon, Genome, Mask, Progress, Site, SnpSet, SpecificityChecker};
@@ -13,8 +14,8 @@ use rayon::prelude::*;
 
 use crate::cache::{CompactPairEval, PairCache};
 use crate::candidate::{
-    Candidate, Context, OligoStats, Side, Structures, Worker, end_can_break, ideal_dg_ta,
-    merge_stats, primer_into,
+    Candidate, Context, OligoStats, Pass, Side, Structures, Worker, end_can_break, ideal_dg_ta,
+    merge_stats, primer_into, spans,
 };
 use crate::library::{self, MisprimingLibrary};
 use crate::probe::{Probe, Probes};
@@ -120,17 +121,44 @@ pub struct PrimerPair {
     /// Whether the reference genome or a transcript holds the intended
     /// amplicon, both primers matching exactly; `None` without a reference.
     pub in_reference: Option<bool>,
+    /// The junctions of the template that the pair covers or encloses.
+    pub junctions: Vec<JunctionUse>,
+}
+
+/// One exon junction that a pair makes use of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JunctionUse {
+    /// The junction.
+    pub junction: Junction,
+    /// How the pair uses it.
+    pub by: JunctionSite,
+}
+
+/// Where a junction lies in an amplicon. A primer covers it as the junction
+/// rule asks, or as [`JunctionRule::new`] would without one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JunctionSite {
+    /// Covered by the forward primer.
+    Left,
+    /// Covered by the reverse primer.
+    Right,
+    /// Between the two primers.
+    Between,
 }
 
 /// What happened to pairs. With `exhaustive_statistics`, geometry and Tm
 /// difference are counted over every combination; otherwise only over those
 /// the search reached. The other counts cover what was examined, best first.
+/// With a junction rule of mode [`JunctionMode::Span`], two primers that both
+/// span no junction are never combined, and are not counted anywhere.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PairStats {
     /// Left/right combinations in an accepted product size range.
     pub considered: u64,
     /// Primers overlap, or the amplicon misses a target or every intron.
     pub geometry: u64,
+    /// No long enough intron between the primers ([`JunctionMode::Intron`]).
+    pub junction: u64,
     /// Tm difference too large.
     pub tm_difference: u64,
     /// Examined pairs rejected for a duplex between the primers.
@@ -252,6 +280,7 @@ impl PairStats {
     fn add(mut self, o: Self) -> Self {
         self.considered += o.considered;
         self.geometry += o.geometry;
+        self.junction += o.junction;
         self.tm_difference += o.tm_difference;
         self.no_probe += o.no_probe;
         self
@@ -277,10 +306,24 @@ struct Annotations {
     /// Intron starts, sorted, and the smallest end from each one onwards.
     intron_starts: Vec<usize>,
     smallest_end: Vec<usize>,
+    /// With [`JunctionMode::Intron`], the junctions whose intron is long
+    /// enough, sorted.
+    long_introns: Option<Vec<usize>>,
+}
+
+/// Junctions of `target` whose intron has at least `rule.min_intron` bp.
+fn long_introns(target: &NormalizedTarget, rule: &JunctionRule) -> Vec<usize> {
+    let long = |j: &&Junction| j.intron_len.is_some_and(|l| l >= rule.min_intron);
+    target
+        .junctions
+        .iter()
+        .filter(long)
+        .map(|j| j.position)
+        .collect()
 }
 
 impl Annotations {
-    fn new(target: &NormalizedTarget) -> Self {
+    fn new(target: &NormalizedTarget, rule: Option<JunctionRule>) -> Self {
         let first = target.targets.iter().map(|t| t.start).min();
         let last = target.targets.iter().map(|t| t.end).max();
         let mut smallest_end: Vec<usize> = target.introns.iter().map(|r| r.end).collect();
@@ -291,7 +334,18 @@ impl Annotations {
             targets: first.zip(last).map(|(a, b)| a..b),
             intron_starts: target.introns.iter().map(|r| r.start).collect(),
             smallest_end,
+            long_introns: rule
+                .filter(|r| r.mode == JunctionMode::Intron)
+                .map(|r| long_introns(target, &r)),
         }
+    }
+
+    /// Whether a long enough intron lies in `from..=to`, if one is asked for.
+    fn intron_between(&self, from: usize, to: usize) -> bool {
+        self.long_introns.as_ref().is_none_or(|list| {
+            let first = list.partition_point(|&j| j < from);
+            list.get(first).is_some_and(|&j| j <= to)
+        })
     }
 
     /// All targets and, if there are introns, at least one of them.
@@ -311,10 +365,12 @@ impl Annotations {
 /// the chromosomes there may be one exact product at most. Transcripts may hold
 /// any number of one gene's, if one of them is exact and `size` long. Both are
 /// certain however many more there are, but for the last condition, which only
-/// counts once `complete`: every product in the transcripts is listed.
-fn ruled_out(products: &[Amplicon], size: usize, complete: bool) -> bool {
+/// counts once `complete`: every product in the transcripts is listed. The
+/// chromosomal product must also have `shortest` bp; `None` allows none.
+fn ruled_out(products: &[Amplicon], size: usize, shortest: Option<u64>, complete: bool) -> bool {
     let mut chromosomal = products.iter().filter(|p| p.gene.is_none());
-    let one_exact = chromosomal.next().is_none_or(|p| p.perfect) && chromosomal.next().is_none();
+    let allowed = |p: &Amplicon| p.perfect && shortest.is_some_and(|s| p.end - p.start >= s);
+    let one_exact = chromosomal.next().is_none_or(allowed) && chromosomal.next().is_none();
     let mut transcribed = products.iter().filter(|p| p.gene.is_some()).peekable();
     let Some(gene) = transcribed.peek().map(|p| p.gene) else {
         return !one_exact || products.len() >= MAX_PRODUCTS;
@@ -328,8 +384,8 @@ fn ruled_out(products: &[Amplicon], size: usize, complete: bool) -> bool {
 
 /// Whether the complete list of `products` holds the intended amplicon, `size`
 /// long, or `None` if the pair is ruled out.
-fn intended(products: &[Amplicon], size: usize) -> Option<bool> {
-    (!ruled_out(products, size, true)).then_some(!products.is_empty())
+fn intended(products: &[Amplicon], size: usize, shortest: Option<u64>) -> Option<bool> {
+    (!ruled_out(products, size, shortest, true)).then_some(!products.is_empty())
 }
 
 /// Adds `products` to the `places` remembered, as far as there is room.
@@ -352,6 +408,9 @@ struct Run<'a> {
     lefts: Vec<Candidate>,
     /// Sorted by end, that is by the 5' position of the reverse primer.
     rights: Vec<Candidate>,
+    /// Indices of all `rights`, and of those that span a junction, in order.
+    every_right: Vec<u32>,
+    spanning_rights: Vec<u32>,
     cancel: Option<&'a AtomicBool>,
     /// Forward primers by penalty, the order in which they are ranked.
     order: Vec<u32>,
@@ -503,8 +562,7 @@ impl Designer {
             ..DesignResult::default()
         };
 
-        let (lefts, left_stats) = candidates(&context, Side::Left, cancel)?;
-        let (mut rights, right_stats) = candidates(&context, Side::Right, cancel)?;
+        let [(lefts, left_stats), (mut rights, right_stats)] = both_strands(&context, cancel)?;
         rights.sort_by_key(|c| (c.range().end, c.start));
         result.left_stats = left_stats;
         result.right_stats = right_stats;
@@ -542,12 +600,20 @@ impl Designer {
             .exhaustive_statistics
             .then_some(Structures::Clear);
         let checked = [vec![done; lefts.len()], vec![done; rights.len()]];
+        let every_right: Vec<u32> = (0..rights.len() as u32).collect();
+        let spanning_rights = self.config.junction_rule.map_or_else(Vec::new, |rule| {
+            let spanning =
+                |&i: &u32| spans(&rule, &normalized, &rights[i as usize].range(), Side::Right);
+            every_right.iter().copied().filter(spanning).collect()
+        });
         let mut run = Run {
+            every_right,
+            spanning_rights,
             order,
             least_right,
             checked,
             probes,
-            annotations: Annotations::new(&normalized),
+            annotations: Annotations::new(&normalized, self.config.junction_rule),
             designer: self,
             context,
             lefts,
@@ -604,9 +670,57 @@ fn conflicts(pool: &[PrimerPair]) -> Vec<Conflict> {
         .collect()
 }
 
+/// The candidates of both strands. A junction rule leaves out the windows that
+/// no pair could use.
+fn both_strands(
+    context: &Context<'_>,
+    cancel: Option<&AtomicBool>,
+) -> Result<[(Vec<Candidate>, OligoStats); 2]> {
+    let both = |left: Pass<'_>, right: Pass<'_>| -> Result<_> {
+        Ok([
+            candidates(context, Side::Left, left, cancel)?,
+            candidates(context, Side::Right, right, cancel)?,
+        ])
+    };
+    let Some(rule) = context.config.junction_rule else {
+        return both(Pass::All, Pass::All);
+    };
+    if rule.mode == JunctionMode::Intron {
+        let anchors = long_introns(context.target, &rule);
+        let pass = Pass::Reaching {
+            anchors: &anchors,
+            second: false,
+        };
+        return both(pass, pass);
+    }
+    // The primers that span first; then those that can pair with one of them.
+    let [mut left, mut right] = both(Pass::Spanning, Pass::Spanning)?;
+    let mut starts: Vec<usize> = right.0.iter().map(|c| c.range().start).collect();
+    let mut ends: Vec<usize> = left.0.iter().map(|c| c.range().end).collect();
+    starts.sort_unstable();
+    ends.sort_unstable();
+    let rest = both(
+        Pass::Reaching {
+            anchors: &starts,
+            second: true,
+        },
+        Pass::Reaching {
+            anchors: &ends,
+            second: true,
+        },
+    )?;
+    for (all, (mut found, stats)) in [&mut left, &mut right].into_iter().zip(rest) {
+        all.0.append(&mut found);
+        all.0.sort_unstable_by_key(|c| (c.start, c.len));
+        merge_stats(&mut all.1, &stats);
+    }
+    Ok([left, right])
+}
+
 fn candidates(
     context: &Context<'_>,
     side: Side,
+    pass: Pass<'_>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(Vec<Candidate>, OligoStats)> {
     let included = context.target.included.clone();
@@ -615,7 +729,7 @@ fn candidates(
         .into_par_iter()
         .map_init(Worker::default, |worker, start| {
             check_cancel(cancel)?;
-            context.at(worker, start, side)
+            context.at(worker, start, side, pass)
         })
         .collect::<Result<_>>()?;
     let mut stats = OligoStats::default();
@@ -656,15 +770,27 @@ impl Run<'_> {
     }
 
     /// Calls `visit` for every right primer whose product with `left` has an
-    /// accepted size, with the index of the first range that holds it.
+    /// accepted size, with the index of the first range that holds it. With
+    /// [`JunctionMode::Span`] a left primer that spans no junction only sees
+    /// the right ones that do.
     fn partners(&self, left: &Candidate, mut visit: impl FnMut(usize, &Candidate, usize)) {
         let ranges = &self.designer.config.product_size_ranges;
         let start = left.start as usize;
+        let alone = self.designer.config.junction_rule.is_none_or(|rule| {
+            rule.mode != JunctionMode::Span
+                || spans(&rule, self.context.target, &left.range(), Side::Left)
+        });
+        let list = if alone {
+            &self.every_right
+        } else {
+            &self.spanning_rights
+        };
         for (priority, range) in ranges.iter().enumerate() {
             let low = start.saturating_add(*range.start());
             let high = start.saturating_add(*range.end());
-            let first = self.rights.partition_point(|r| r.range().end < low);
-            for (index, right) in self.rights.iter().enumerate().skip(first) {
+            let first = list.partition_point(|&i| self.rights[i as usize].range().end < low);
+            for &index in &list[first..] {
+                let (index, right) = (index as usize, &self.rights[index as usize]);
                 let end = right.range().end;
                 if end > high {
                     break;
@@ -702,6 +828,10 @@ impl Run<'_> {
                 let inner = left.range().end..right.start as usize;
                 if inner.start > inner.end || !self.annotations.spanned_by(inner.start, inner.end) {
                     stats.geometry += 1;
+                    return;
+                }
+                if !self.annotations.intron_between(inner.start, inner.end) {
+                    stats.junction += 1;
                     return;
                 }
                 let tm_difference = f64::from((left.tm_c - right.tm_c).abs());
@@ -1105,7 +1235,13 @@ impl Run<'_> {
                 let [a, b] = both.map(|i| progress[i].sites().unwrap_or_default());
                 let products = self.products(genome, item, a, b);
                 let complete = both.iter().all(|&i| progress[i].has_all_transcript_sites());
-                if ruled_out(&products, self.size(item), complete) {
+                let size = self.size(item);
+                if ruled_out(
+                    &products,
+                    size,
+                    self.shortest_on_chromosomes(size),
+                    complete,
+                ) {
                     remember(places, products);
                     failing.insert((item.left, item.right));
                     return false;
@@ -1135,7 +1271,8 @@ impl Run<'_> {
             s[0].as_ref().zip(s[1].as_ref()).is_none_or(|(a, b)| {
                 let products = self.products(hotspots, **p, a, b);
                 // Hotspots are not all the transcripts.
-                ruled_out(&products, self.size(**p), false)
+                let size = self.size(**p);
+                ruled_out(&products, size, self.shortest_on_chromosomes(size), false)
             })
         });
         Ok(failing.map(|(p, _)| (p.left, p.right)).collect())
@@ -1146,6 +1283,21 @@ impl Run<'_> {
         let left = self.lefts[item.left as usize].start as usize;
         let right = self.rights[item.right as usize].range().end;
         right.saturating_sub(left)
+    }
+
+    /// Shortest product a pair of `size` may have on the chromosomes, where it
+    /// may have one; `None` if it may have none. A junction rule is there to
+    /// keep genomic DNA out: a spanning primer has no place on it, and across
+    /// a long intron only the locus itself is harmless, not a processed
+    /// pseudogene.
+    fn shortest_on_chromosomes(&self, size: usize) -> Option<u64> {
+        match self.designer.config.junction_rule {
+            None => Some(0),
+            Some(rule) => match rule.mode {
+                JunctionMode::Span => None,
+                JunctionMode::Intron => Some(size.saturating_add(rule.min_intron) as u64),
+            },
+        }
     }
 
     /// What the pair `item` amplifies in `genome` from the sites `a` and `b`.
@@ -1172,7 +1324,8 @@ impl Run<'_> {
         let a = found[0].get(&left).filter(complete)?.sites()?;
         let b = found[1].get(&right).filter(complete)?.sites()?;
         let products = self.products(genome, item, a, b);
-        let verdict = intended(&products, self.size(item));
+        let size = self.size(item);
+        let verdict = intended(&products, size, self.shortest_on_chromosomes(size));
         if verdict.is_none() {
             remember(places, products);
         }
@@ -1440,7 +1593,29 @@ impl Run<'_> {
             penalty: item.penalty,
             probe: None,
             in_reference: None,
+            junctions: self.junction_uses(&left.range(), &right.range()),
         })
+    }
+
+    /// See [`PrimerPair::junctions`].
+    fn junction_uses(&self, left: &Range<usize>, right: &Range<usize>) -> Vec<JunctionUse> {
+        let rule = self.designer.config.junction_rule;
+        let rule = rule.unwrap_or_else(|| JunctionRule::new(JunctionMode::Span));
+        let site = |j: usize| {
+            if rule.spans_left(left, j) {
+                Some(JunctionSite::Left)
+            } else if rule.spans_right(right, j) {
+                Some(JunctionSite::Right)
+            } else {
+                (left.end <= j && j <= right.start).then_some(JunctionSite::Between)
+            }
+        };
+        self.context
+            .target
+            .junctions
+            .iter()
+            .filter_map(|&junction| site(junction.position).map(|by| JunctionUse { junction, by }))
+            .collect()
     }
 
     /// The best probe between the two primers that folds on itself or pairs
@@ -1521,4 +1696,38 @@ fn text(sequence: &[Base]) -> String {
         .iter()
         .map(|&base| char::from(b"ACGTN"[base as usize]))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The locus with its intron is harmless across a long intron only.
+    #[test]
+    fn what_the_chromosomes_may_hold() {
+        let product = |length: u64| Amplicon {
+            start: 0,
+            end: length,
+            mismatches: 0,
+            perfect: true,
+            gene: None,
+        };
+        let (size, across) = (100, Some(1100));
+        // Without a rule one exact product of any length.
+        assert!(!ruled_out(&[product(100)], size, Some(0), true));
+        // A spanning primer: none at all.
+        assert!(ruled_out(&[product(1600)], size, None, true));
+        assert!(!ruled_out(&[], size, None, true));
+        // A long intron: the locus, not a copy without it.
+        assert!(!ruled_out(&[product(1600)], size, across, true));
+        assert!(ruled_out(&[product(100)], size, across, true));
+        assert!(ruled_out(&[product(1099)], size, across, true));
+        assert!(ruled_out(
+            &[product(1600), product(100)],
+            size,
+            across,
+            true
+        ));
+        assert_eq!(intended(&[product(1600)], size, across), Some(true));
+    }
 }
