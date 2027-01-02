@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use primerdesign_core::QPCR_MAX_TM_DIFFERENCE;
 use primerdesign_engine::{
-    DesignResult, Designer, EngineSettings, HairpinLimit, OligoStats, Probe, Sites,
+    DesignResult, Designer, EngineSettings, HairpinLimit, OligoStats, Probe, Quality, Sites,
 };
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -171,18 +171,21 @@ struct Outcome {
 
 fn explain(s: &OligoStats) -> String {
     format!(
-        "considered {}, excluded region {}, ambiguous {}, GC {}, GC clamp {}, poly-X {}, Tm {}, masked {}, \
-         SNP {}, 3' stability {}, hairpin {}, homodimer {}, ok {}, not needed {}",
+        "considered {}, excluded region {}, ambiguous {}, GC {}, GC clamp {}, 3' G/C {}, poly-X {}, \
+         Tm {}, masked {}, SNP {}, 3' stability {}, self complementarity {}, hairpin {}, homodimer {}, \
+         ok {}, not needed {}",
         s.considered,
         s.excluded_region,
         s.ambiguous,
         s.gc,
         s.gc_clamp,
+        s.end_gc,
         s.poly_x,
         s.tm,
         s.masked,
         s.snp,
         s.end_stability,
+        s.self_complementarity,
         s.hairpin,
         s.homodimer,
         s.ok,
@@ -273,7 +276,10 @@ fn one(
     request: &boulder::Request,
     cancel: &AtomicBool,
 ) -> Result<(DesignResult, String)> {
-    let mut settings = EngineSettings::default();
+    let mut settings = EngineSettings {
+        quality: (args.strict || args.qpcr && !args.no_strict).then(Quality::default),
+        ..EngineSettings::default()
+    };
     if let Some(n) = request.num_return.or(args.num_return) {
         settings.num_return = n;
     }

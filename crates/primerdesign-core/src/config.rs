@@ -105,7 +105,7 @@ impl ProbeConfig {
 
 /// Largest Tm difference within a qPCR pair in °C, the companion of
 /// [`DesignConfig::qpcr`].
-pub const QPCR_MAX_TM_DIFFERENCE: f64 = 2.0;
+pub const QPCR_MAX_TM_DIFFERENCE: f64 = 1.0;
 
 /// Constraints of a design run.
 #[derive(Debug, Clone, PartialEq)]
@@ -167,15 +167,16 @@ impl Default for DesignConfig {
 impl DesignConfig {
     /// Starting values for qPCR with a generic master mix: short amplicons,
     /// narrow Tm and GC. Use them with [`Chemistry::qpcr`], and adapt its
-    /// salts to the master mix.
+    /// salts to the master mix. The command line adds the engine's quality
+    /// rules, which judge this Tm in Primer-BLAST's conditions.
     #[must_use]
     #[allow(clippy::single_range_in_vec_init)] // a list that holds one range
     pub fn qpcr() -> Self {
         Self {
             tm_c: Bounds {
-                min: 58.0,
+                min: 59.0,
                 opt: 60.0,
-                max: 62.0,
+                max: 61.0,
             },
             min_gc_percent: 40.0,
             max_gc_percent: 60.0,

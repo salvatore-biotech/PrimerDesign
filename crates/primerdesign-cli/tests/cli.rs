@@ -557,9 +557,9 @@ fn qpcr_sets_defaults_that_explicit_options_override() {
         "--product-size",
         "70-150",
         "--min-tm",
-        "58",
+        "59",
         "--max-tm",
-        "62",
+        "61",
         "--min-gc",
         "40",
         "--max-gc",
@@ -567,11 +567,18 @@ fn qpcr_sets_defaults_that_explicit_options_override() {
         "--mg",
         "3",
         "--max-tm-difference",
-        "2",
+        "1",
+        "--strict",
     ];
     let preset = design(&["--qpcr"]);
     assert_eq!(preset, design(&spelled));
     assert_ne!(preset, design(&[]));
+    // --no-strict keeps the rest of the preset and drops the rules.
+    let loose = design(&["--qpcr", "--no-strict"]);
+    assert_eq!(loose, design(&spelled[..spelled.len() - 1]));
+    assert_ne!(loose, preset);
+    let both = run(&["design", "--strict", "--no-strict"], &template);
+    assert_eq!(code(&both), 2);
     let mut other = spelled;
     (other[1], other[11], other[13]) = ("100-300", "1.5", "0.5");
     let overridden = design(&[

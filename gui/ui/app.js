@@ -152,6 +152,7 @@ function show() {
     row.append(...cells.map((c) => el("td", String(c))));
     row.append(...extras(p).map(([, value]) => el("td", value, "print-cell")));
     if (run.probe) row.append(el("td", p.probe ? p.probe.sequence : "", "print-cell"));
+    row.append(...qualities(p).map(([, value]) => el("td", value, "print-cell")));
     row.addEventListener("click", () => select(i));
     row.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(i); }
@@ -175,6 +176,7 @@ function sheetHead() {
     `Polymerase ${preset}; Na⁺ ${c.na_mm} mM, K⁺ ${c.k_mm} mM, ` +
       `Mg²⁺ ${run.response.mg_mm} mM, dNTP ${c.dntp_mm} mM, primer ${c.dna_nm} nM, DMSO ${c.dmso_pct} %`,
   ];
+  lines.push("Tm at Primer-BLAST conditions: 50 mM Na⁺, 1.5 mM Mg²⁺, 0.6 mM dNTP, 50 nM primer.");
   if (c.preset !== "taq") {
     lines.push("The preset sets Mg²⁺. Tm and Ta do not match the NEB calculator.");
   }
@@ -202,6 +204,18 @@ function extras(p) {
   ];
 }
 
+// The same, for the quality rules: printed after the probe.
+function qualities(p) {
+  const both = ([forward, reverse]) => `${forward} / ${reverse}`;
+  return [
+    ["Self-complementarity F / R", both(p.self_any)],
+    ["At 3′ end F / R", both(p.self_end)],
+    ["Cross (any / 3′ end)", both(p.cross)],
+    ["G/C in last 5 F / R", both(p.end_gc)],
+    ["Tm in your mix F / R", both(p.reaction_tm.map((t) => t.toFixed(1)))],
+  ];
+}
+
 async function select(index) {
   run.selected = index;
   const current = run;
@@ -210,7 +224,7 @@ async function select(index) {
     row.setAttribute("aria-selected", i === index));
   $("detail").hidden = false;
   $("detail-title").textContent = `Pair ${index + 1}`;
-  $("facts").replaceChildren(...extras(pair).map(([name, value]) => {
+  $("facts").replaceChildren(...[...extras(pair), ...qualities(pair)].map(([name, value]) => {
     const item = el("div");
     item.append(el("dt", name), el("dd", value, "mono"));
     return item;
@@ -401,7 +415,7 @@ function probeFields() {
 const QPCR = {
   "product-min": "70", "product-max": "150",
   "size-min": "18", "size-opt": "20", "size-max": "25",
-  "tm-min": "58", "tm-opt": "60", "tm-max": "62", "tm-diff": "2",
+  "tm-min": "59", "tm-opt": "60", "tm-max": "61", "tm-diff": "1",
   "gc-min": "40", "gc-opt": "50", "gc-max": "60",
   "gc-clamp": "1", "max-poly-x": "4",
   na: "0", k: "50", mg: "3", dntp: "0.8",

@@ -14,7 +14,8 @@ use primerdesign_core::{
 };
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel, ThalScratchpad};
 use primerdesign_engine::{
-    DEFAULT_MAX_LIBRARY_SCORE, Designer, EngineSettings, MisprimingLibrary, OligoStats, Sites,
+    DEFAULT_MAX_LIBRARY_SCORE, Designer, EngineSettings, MisprimingLibrary, OligoStats, Quality,
+    Sites, complementarity,
 };
 use primerdesign_masker::Genome;
 use primerdesign_thermo::{DuplexThermo, Melting};
@@ -129,7 +130,7 @@ pub struct Pair {
     pub left_at: [usize; 2],
     /// First and last template position of the reverse primer.
     pub right_at: [usize; 2],
-    /// Tm of both primers in °C.
+    /// Tm of both primers in °C, in Primer-BLAST's conditions.
     pub tm: [f64; 2],
     /// GC % of both primers.
     pub gc: [f64; 2],
@@ -144,6 +145,16 @@ pub struct Pair {
     /// Probe inside the amplicon, if one was asked for.
     #[serde(default)]
     pub probe: Option<ProbeOut>,
+    /// Tm of both primers in °C in the reaction conditions entered.
+    pub reaction_tm: [f64; 2],
+    /// Self-complementarity of both primers.
+    pub self_any: [usize; 2],
+    /// 3' self-complementarity of both primers.
+    pub self_end: [usize; 2],
+    /// Complementarity between the primers: anywhere, and at a 3' end.
+    pub cross: [usize; 2],
+    /// G/C among the last five bases of both primers.
+    pub end_gc: [usize; 2],
 }
 
 /// Outcome of a run.
@@ -257,12 +268,14 @@ fn warning(w: &Warning) -> String {
 
 fn explain(s: &OligoStats) -> String {
     format!(
-        "considered {}, GC {}, GC clamp {}, poly-X {}, Tm {}, hairpin {}, self-dimer {}, ambiguous {}, valid {}, not needed {}",
+        "considered {}, GC {}, GC clamp {}, 3′ G/C {}, poly-X {}, Tm {}, self-complementarity {}, hairpin {}, self-dimer {}, ambiguous {}, valid {}, not needed {}",
         s.considered,
         s.gc,
         s.gc_clamp,
+        s.end_gc,
         s.poly_x,
         s.tm,
+        s.self_complementarity,
         s.hairpin,
         s.homodimer,
         s.ambiguous,
@@ -312,8 +325,38 @@ fn read_library(request: &LibraryRequest) -> Result<MisprimingLibrary> {
     )
 }
 
-/// Designs primer pairs, dropping those with unintended amplicons in `genome`.
-/// Setting `cancel` stops the run.
+/// Tm in the reaction, self-complementarity and G/C of the last five bases of
+/// a primer, and its 3' complementarity to `other`.
+struct Traits {
+    tm: f64,
+    self_any: usize,
+    self_end: usize,
+    end_gc: usize,
+    cross_any: usize,
+    cross_end: usize,
+}
+
+fn traits(primer: &str, other: &str, chemistry: &Chemistry) -> Result<Traits> {
+    let (a, b) = (bases(primer)?, bases(other)?);
+    let (own, cross) = (complementarity(&a, &a), complementarity(&a, &b));
+    Ok(Traits {
+        tm: DuplexThermo::new(&a, chemistry)?.tm_c(),
+        self_any: own.any,
+        self_end: own.end,
+        end_gc: a
+            .iter()
+            .rev()
+            .take(5)
+            .filter(|b| matches!(b, Base::G | Base::C))
+            .count(),
+        cross_any: cross.any,
+        cross_end: cross.end,
+    })
+}
+
+/// Designs primer pairs under the quality rules, dropping those with
+/// unintended amplicons in `genome`. Rules are relaxed only if no pair is
+/// found, and a warning says so. Setting `cancel` stops the run.
 pub fn design(
     request: &DesignRequest,
     cancel: &AtomicBool,
@@ -356,6 +399,7 @@ pub fn design(
     let settings = EngineSettings {
         num_return: request.num_return,
         max_tm_difference: request.max_tm_difference,
+        quality: Some(Quality::default()),
         ..EngineSettings::default()
     };
     let target = SeqTarget {
@@ -364,42 +408,63 @@ pub fn design(
         targets: read_targets(&request.targets)?,
         ..SeqTarget::default()
     };
-    let designer = Designer::new(&config, &request.conditions.chemistry(), &settings)?;
     let sites = Sites {
         library: library.as_ref(),
         genome,
         ..Sites::default()
     };
-    let mut result = designer.design(&target, sites, Some(cancel))?;
-    // Genes with many pseudogenes may have no pair that passes the full check:
-    // the Primer-BLAST criterion is given up first, then one mismatch.
+    let chemistry = request.conditions.chemistry();
+    let run = |config: &DesignConfig, settings: &EngineSettings| {
+        Designer::new(config, &chemistry, settings)?.design(&target, sites, Some(cancel))
+    };
+    let mut wider = config.clone();
+    wider.tm_c.min -= 1.0;
+    wider.tm_c.max += 1.0;
     let max = settings.site_search.max_mismatches;
-    let mut relaxed = None;
-    for (max_mismatches, kept) in [
-        (max, format!("with up to {max} mismatches per primer")),
-        (
-            max - 1,
-            format!("with up to {} mismatches per primer only", max - 1),
-        ),
+    let mut result = run(&config, &settings)?;
+    let mut relaxed = Vec::new();
+    // While there is no pair: the quality rules give way a little first, then
+    // the Primer-BLAST criterion, then both, then one mismatch. Genes
+    // with many pseudogenes may need it.
+    for (loose, max_mismatches) in [
+        (true, None),
+        (false, Some(max)),
+        (true, Some(max)),
+        (true, Some(max - 1)),
     ] {
-        let dropped = result.pair_stats.off_target + result.pair_stats.unspecific_primers > 0;
-        if genome.is_none() || !result.pairs.is_empty() || !dropped {
+        if !result.pairs.is_empty() {
             break;
         }
+        let dropped = result.pair_stats.off_target + result.pair_stats.unspecific_primers > 0;
+        if max_mismatches.is_some() && !dropped {
+            continue;
+        }
         let mut settings = settings.clone();
-        settings.site_search.max_mismatches = max_mismatches;
-        settings.site_search.blast = false;
-        let designer = Designer::new(&config, &request.conditions.chemistry(), &settings)?;
-        result = designer.design(&target, sites, Some(cancel))?;
-        relaxed = Some(kept);
+        relaxed.clear();
+        if loose {
+            settings.max_tm_difference += 1.0;
+            settings.quality = Some(Quality::relaxed());
+            relaxed.push(
+                "No pair meets every quality rule: these allow self-complementarity up to 6 (3 at \
+                 the 3′ end) and 1 °C more in Tm."
+                    .to_owned(),
+            );
+        }
+        if let Some(mismatches) = max_mismatches {
+            settings.site_search.max_mismatches = mismatches;
+            settings.site_search.blast = false;
+            let only = if mismatches < max { " only" } else { "" };
+            relaxed.push(format!(
+                "No pair passes the full check: these are unique with up to {mismatches} \
+                 mismatches per primer{only}. Primer-BLAST may show other products."
+            ));
+        }
+        result = run(if loose { &wider } else { &config }, &settings)?;
     }
     let p = result.pair_stats;
     let mut warnings: Vec<String> = result.warnings.iter().map(warning).collect();
-    if let Some(kept) = relaxed.filter(|_| !result.pairs.is_empty()) {
-        warnings.push(format!(
-            "No pair passes the full check: these are unique {kept}. Primer-BLAST may show \
-             other products."
-        ));
+    if !result.pairs.is_empty() {
+        warnings.append(&mut relaxed);
     }
     if !result.selection_optimal {
         warnings.push("The selected pairs may not be the best possible.".into());
@@ -416,11 +481,9 @@ pub fn design(
             p.off_target, p.unspecific_primers
         )
     });
+    let reaction = config.polymerase.apply(&chemistry)?;
     Ok(DesignResponse {
-        mg_mm: config
-            .polymerase
-            .apply(&request.conditions.chemistry())?
-            .mg_mm,
+        mg_mm: reaction.mg_mm,
         id,
         template,
         warnings,
@@ -446,11 +509,18 @@ pub fn design(
             .into_iter()
             .map(|p| {
                 let at = |r: std::ops::Range<usize>| [r.start + 1, r.end];
-                Pair {
+                let f = traits(&p.left_sequence, &p.right_sequence, &reaction)?;
+                let r = traits(&p.right_sequence, &p.left_sequence, &reaction)?;
+                Ok(Pair {
                     left_at: at(p.left.range()),
                     right_at: at(p.right.range()),
                     tm: [f64::from(p.left.tm_c), f64::from(p.right.tm_c)],
                     gc: [f64::from(p.left.gc_percent), f64::from(p.right.gc_percent)],
+                    reaction_tm: [f.tm, r.tm],
+                    self_any: [f.self_any, r.self_any],
+                    self_end: [f.self_end, r.self_end],
+                    cross: [f.cross_any, f.cross_end.max(r.cross_end)],
+                    end_gc: [f.end_gc, r.end_gc],
                     left: p.left_sequence,
                     right: p.right_sequence,
                     product: p.product_size,
@@ -464,9 +534,9 @@ pub fn design(
                         gc: q.gc_percent,
                         sequence: q.sequence,
                     }),
-                }
+                })
             })
-            .collect(),
+            .collect::<Result<_>>()?,
     })
 }
 
@@ -636,7 +706,12 @@ pub fn export(kind: &str, id: &str, pairs: &[Pair]) -> Result<String> {
             if probes {
                 out.push_str("\tprobe\tprobe_start\tprobe_end\tprobe_strand\tprobe_tm\tprobe_gc");
             }
-            out.push('\n');
+            // Added later: at the end, so that the other columns keep their place.
+            out.push_str(
+                "\tforward_tm_mix\treverse_tm_mix\tforward_self_any\treverse_self_any\t\
+                 forward_self_end\treverse_self_end\tcross_any\tcross_end\t\
+                 forward_end_gc\treverse_end_gc\n",
+            );
             for (i, p) in pairs.iter().enumerate() {
                 out.push_str(&format!(
                     "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{:.1}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.3}",
@@ -666,8 +741,22 @@ pub fn export(kind: &str, id: &str, pairs: &[Pair]) -> Result<String> {
                         q.tm,
                         q.gc
                     ));
+                } else if probes {
+                    out.push_str(&"\t".repeat(6));
                 }
-                out.push('\n');
+                out.push_str(&format!(
+                    "\t{:.2}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    p.reaction_tm[0],
+                    p.reaction_tm[1],
+                    p.self_any[0],
+                    p.self_any[1],
+                    p.self_end[0],
+                    p.self_end[1],
+                    p.cross[0],
+                    p.cross[1],
+                    p.end_gc[0],
+                    p.end_gc[1]
+                ));
             }
             out
         }

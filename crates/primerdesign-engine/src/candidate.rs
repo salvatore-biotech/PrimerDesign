@@ -10,6 +10,7 @@ use primerdesign_thermo::{
     T37_KELVIN, nearest_neighbor, primer_tm_c, tables,
 };
 
+use crate::quality::complementarity;
 use crate::settings::{EngineSettings, Objective};
 
 /// A primer that passed every single-oligo constraint.
@@ -55,6 +56,8 @@ pub struct OligoStats {
     pub gc_clamp: u64,
     /// Homopolymer too long.
     pub poly_x: u64,
+    /// Too many G/C among the last five bases (`EngineSettings::quality`).
+    pub end_gc: u64,
     /// Tm out of bounds.
     pub tm: u64,
     /// 3' end on a masked position.
@@ -63,6 +66,8 @@ pub struct OligoStats {
     pub snp: u64,
     /// 3' end too stable.
     pub end_stability: u64,
+    /// Too complementary to itself (`EngineSettings::quality`).
+    pub self_complementarity: u64,
     /// Stable hairpin.
     pub hairpin: u64,
     /// Stable dimer with itself.
@@ -82,10 +87,12 @@ impl OligoStats {
         self.gc += o.gc;
         self.gc_clamp += o.gc_clamp;
         self.poly_x += o.poly_x;
+        self.end_gc += o.end_gc;
         self.tm += o.tm;
         self.masked += o.masked;
         self.snp += o.snp;
         self.end_stability += o.end_stability;
+        self.self_complementarity += o.self_complementarity;
         self.hairpin += o.hairpin;
         self.homodimer += o.homodimer;
         self.ok += o.ok;
@@ -285,19 +292,30 @@ impl Context<'_> {
         if !clamp.all(|b| matches!(b, Base::G | Base::C)) {
             reject!(gc_clamp);
         }
+        let quality = self.settings.quality.as_ref();
+        let end_gc = primer
+            .iter()
+            .rev()
+            .take(5)
+            .filter(|b| matches!(b, Base::G | Base::C))
+            .count();
+        if quality.is_some_and(|q| end_gc > q.max_end_gc) {
+            reject!(end_gc);
+        }
         if longest_run(primer) > self.config.max_poly_x {
             reject!(poly_x);
         }
         // Extreme cosolvent levels leave no defined Tm: that is this primer's
         // problem, not the run's. The nearest-neighbor duplex is kept: it also
-        // gives ΔG at Ta below.
+        // gives ΔG at Ta below, unless the quality rules judge Tm elsewhere.
+        let tm_chemistry = quality.map_or(self.chemistry, |q| &q.tm_chemistry);
         let mut duplex = None;
         let tm = match self.config.tm_model {
-            TmModel::NearestNeighbor => DuplexThermo::new(primer, self.chemistry).map(|d| {
-                duplex = Some(d);
+            TmModel::NearestNeighbor => DuplexThermo::new(primer, tm_chemistry).map(|d| {
+                duplex = quality.is_none().then_some(d);
                 d.tm_c()
             }),
-            model => primer_tm_c(primer, self.chemistry, model),
+            model => primer_tm_c(primer, tm_chemistry, model),
         };
         let tm = match tm {
             Ok(tm) => tm,
@@ -338,6 +356,17 @@ impl Context<'_> {
                 reject!(end_stability);
             }
         }
+        // What the quality rules add to the penalty.
+        let mut flaws = 0.0;
+        if let Some(q) = quality {
+            let own = complementarity(primer, primer);
+            if own.any > q.max_self_any || own.end > q.max_self_end {
+                reject!(self_complementarity);
+            }
+            flaws = q.end_gc_weight * end_gc.saturating_sub(2) as f64
+                + q.self_any_weight * own.any.saturating_sub(2) as f64
+                + q.self_end_weight * own.end as f64;
+        }
         if self.settings.exhaustive_statistics {
             match self.structures(&mut worker.thal, primer)? {
                 Structures::Hairpin => reject!(hairpin),
@@ -353,13 +382,15 @@ impl Context<'_> {
             None => DuplexThermo::new(primer, self.chemistry)?,
         };
         let dg_ta = duplex.delta_g_at(self.ta_c)?;
-        let distance = match self.settings.objective {
-            Objective::DeltaGAtTa => (dg_ta - self.ideal_dg_ta).abs(),
-            Objective::Tm => (tm - bounds.opt).abs(),
+        let distance = match (quality, self.settings.objective) {
+            (None, Objective::DeltaGAtTa) => (dg_ta - self.ideal_dg_ta).abs(),
+            _ => (tm - bounds.opt).abs(),
         };
+        let gc_weight = quality.map_or(self.settings.gc_weight, |q| q.gc_weight);
         let penalty = distance
             + self.settings.length_weight * len.abs_diff(self.config.primer_len.opt) as f64
-            + self.settings.gc_weight * (gc_percent - self.config.opt_gc_percent).abs();
+            + gc_weight * (gc_percent - self.config.opt_gc_percent).abs()
+            + flaws;
         Ok(Some(Candidate {
             start: range.start as u32,
             len: len as u8,

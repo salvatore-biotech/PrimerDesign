@@ -6,7 +6,8 @@
 use primerdesign_core::{Base, Chemistry, DesignConfig, DnaSequence, SeqTarget, Warning};
 use primerdesign_dp::{AlignMode, DimerScoringMode, EnergyModel, ThalScratchpad};
 use primerdesign_engine::{
-    Designer, EngineSettings, HairpinLimit, Objective, OligoStats, PairStats, PrimerPair, Sites,
+    Designer, EngineSettings, HairpinLimit, Objective, OligoStats, PairStats, PrimerPair, Quality,
+    Sites,
 };
 use primerdesign_masker::{Mask, SnpSet};
 use primerdesign_thermo::{DuplexThermo, T37_KELVIN, nearest_neighbor};
@@ -25,6 +26,24 @@ fn random_dna(len: usize, seed: u64) -> String {
 
 fn bases(s: &str) -> Vec<Base> {
     DnaSequence::parse(s).unwrap().concrete().unwrap()
+}
+
+/// The complementarity score of `a` against `b`, from the whole matrix: the
+/// best stretch anywhere (`local`), or one that holds the 3' end of `a`.
+fn score(a: &[Base], b: &[Base], local: bool) -> usize {
+    let t: Vec<Base> = b.iter().rev().map(|x| x.complement()).collect();
+    let mut h = vec![vec![0_i32; t.len() + 1]; a.len() + 1];
+    for i in 1..=a.len() {
+        for j in 1..=t.len() {
+            let pair = if a[i - 1] == t[j - 1] { 1 } else { -1 };
+            let best = (h[i - 1][j - 1] + pair)
+                .max(h[i - 1][j] - 2)
+                .max(h[i][j - 1] - 2);
+            h[i][j] = if local { best.max(0) } else { best };
+        }
+    }
+    let rows = if local { &h[..] } else { &h[a.len()..] };
+    rows.iter().flatten().copied().max().unwrap_or(0).max(0) as usize
 }
 
 struct Primer {
@@ -63,6 +82,8 @@ fn expected(s: &Scenario) -> Expected {
         let mode = DimerScoringMode::ReactionConditions { temp_c };
         EnergyModel::new(&chemistry, mode).unwrap()
     });
+    let quality = s.settings.quality.as_ref();
+    let tm_chemistry = quality.map_or(&chemistry, |q| &q.tm_chemistry);
     let template = bases(&s.template.sequence);
     let n = template.len();
     let mut pad = ThalScratchpad::new();
@@ -125,6 +146,14 @@ fn expected(s: &Scenario) -> Expected {
                     st.gc_clamp += 1;
                     continue;
                 }
+                let end_gc = primer[len - 5..]
+                    .iter()
+                    .filter(|b| matches!(b, Base::G | Base::C))
+                    .count();
+                if quality.is_some_and(|q| end_gc > q.max_end_gc) {
+                    st.end_gc += 1;
+                    continue;
+                }
                 if primer
                     .windows(s.config.max_poly_x + 1)
                     .any(|w| w.iter().all(|&b| b == w[0]))
@@ -133,7 +162,7 @@ fn expected(s: &Scenario) -> Expected {
                     continue;
                 }
                 let thermo = DuplexThermo::new(&primer, &chemistry).unwrap();
-                let tm = thermo.tm_c();
+                let tm = DuplexThermo::new(&primer, tm_chemistry).unwrap().tm_c();
                 if tm < s.config.tm_c.min || tm > s.config.tm_c.max {
                     st.tm += 1;
                     continue;
@@ -164,6 +193,13 @@ fn expected(s: &Scenario) -> Expected {
                     st.end_stability += 1;
                     continue;
                 }
+                if quality.is_some_and(|q| {
+                    score(&primer, &primer, true) > q.max_self_any
+                        || score(&primer, &primer, false) > q.max_self_end
+                }) {
+                    st.self_complementarity += 1;
+                    continue;
+                }
                 if fold
                     .fold(&model, &primer)
                     .unwrap()
@@ -182,17 +218,25 @@ fn expected(s: &Scenario) -> Expected {
                     continue;
                 }
                 st.ok += 1;
-                let distance = match s.settings.objective {
-                    Objective::Tm => (tm - s.config.tm_c.opt).abs(),
-                    Objective::DeltaGAtTa => (thermo.delta_g_at(ta).unwrap() - ideal).abs(),
+                let distance = match (quality, s.settings.objective) {
+                    (None, Objective::DeltaGAtTa) => (thermo.delta_g_at(ta).unwrap() - ideal).abs(),
+                    _ => (tm - s.config.tm_c.opt).abs(),
                 };
+                let gc_weight = quality.map_or(s.settings.gc_weight, |q| q.gc_weight);
+                let flaws = quality.map_or(0.0, |q| {
+                    let above_two = |x: usize| x.saturating_sub(2) as f64;
+                    q.end_gc_weight * above_two(end_gc)
+                        + q.self_any_weight * above_two(score(&primer, &primer, true))
+                        + q.self_end_weight * score(&primer, &primer, false) as f64
+                });
                 primers[side].push(Primer {
                     start,
                     end,
                     tm,
                     penalty: distance
                         + s.settings.length_weight * len.abs_diff(s.config.primer_len.opt) as f64
-                        + s.settings.gc_weight * (gc - s.config.opt_gc_percent).abs(),
+                        + gc_weight * (gc - s.config.opt_gc_percent).abs()
+                        + flaws,
                     sequence: primer,
                 });
             }
@@ -229,7 +273,13 @@ fn expected(s: &Scenario) -> Expected {
                 pairs.tm_difference += 1;
                 continue;
             }
-            if dimer(&l.sequence, &r.sequence, AlignMode::Any) < s.settings.min_dimer_dg
+            let clash = quality.is_some_and(|q| {
+                let (a, b) = (&l.sequence, &r.sequence);
+                score(a, b, true) > q.max_cross_any
+                    || score(a, b, false).max(score(b, a, false)) > q.max_cross_end
+            });
+            if clash
+                || dimer(&l.sequence, &r.sequence, AlignMode::Any) < s.settings.min_dimer_dg
                 || dimer(&l.sequence, &r.sequence, AlignMode::End3) < s.settings.min_end_dimer_dg
                 || dimer(&r.sequence, &l.sequence, AlignMode::End3) < s.settings.min_end_dimer_dg
             {
@@ -443,5 +493,21 @@ fn unequal_concentrations_keep_the_objective_calibrated() {
     // The best primer sits near the optimal Tm, not a degree away from it.
     for primer in [got.pairs[0].left, got.pairs[0].right] {
         assert!((primer.tm_c - 60.0).abs() < 0.8, "{}", primer.tm_c);
+    }
+}
+
+// Every returned primer and pair obeys the quality rules: the counters, the
+// valid pairs and the cheapest one are those of the brute force.
+#[test]
+fn quality_rules_match_the_brute_force() {
+    for (seed, quality) in [(1, Quality::default()), (2, Quality::relaxed())] {
+        let mut s = scenario(700, seed);
+        s.settings.quality = Some(quality);
+        let (want, pairs) = check(&s);
+        assert!(!pairs.is_empty() && want.pairs.ok > 0, "{:?}", want.pairs);
+        assert!(want.pairs.heterodimer > 0);
+        for st in want.stats {
+            assert!(st.end_gc > 0 && st.self_complementarity > 0, "{st:?}");
+        }
     }
 }

@@ -73,6 +73,7 @@
       <div class="row"><span>Max ΔTm (°C)</span>
         <span></span><span></span>
         <input id="tm-diff" type="number" step="0.1" value="3" min="0" aria-label="Maximum Tm difference" required></div>
+      <p class="quiet">Tm at Primer-BLAST conditions: 50 mM Na⁺, 1.5 mM Mg²⁺, 0.6 mM dNTP, 50 nM primer.</p>
       <div class="row"><span>GC (%)</span>
         <input id="gc-min" type="number" step="1" value="20" aria-label="Minimum GC" required>
         <input id="gc-opt" type="number" step="1" value="50" aria-label="Optimal GC" required>
@@ -97,6 +98,7 @@
         <label>Primer (nM)<input id="dna" type="number" step="any" value="250" required></label>
         <label>DMSO (%)<input id="dmso" type="number" step="any" value="0" required></label>
       </div>
+      <p class="quiet">Used for the hairpin check, the melting curve and “Tm in your mix”.</p>
     </details>
 
     <details class="group">
@@ -148,6 +150,9 @@
           <th class="print-cell">Position</th><th class="print-cell">GC F / R</th>
           <th class="print-cell">ΔG F/R</th><th class="print-cell">Penalty</th>
           <th class="print-cell probe-col"><span class="key probe"></span>Probe 5'→3'</th>
+          <th class="print-cell">Self F / R</th><th class="print-cell">3′ self F / R</th>
+          <th class="print-cell">Cross any / 3′</th><th class="print-cell">3′ G/C F / R</th>
+          <th class="print-cell">Tm mix F / R</th>
         </tr></thead>
         <tbody></tbody>
       </table>

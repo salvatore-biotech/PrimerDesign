@@ -1,10 +1,10 @@
-Every pair proposed on human sequences should now give a single gene in Primer-BLAST.
+Pairs are now good primers as well as unique ones.
 
-- A primer is taken to bind with up to 4 mismatches instead of 3 (at most 1 in the last 5 bases at the 3' end). On human MMP9 the old limit let through a first pair that could amplify other places; all 5 pairs now pass.
-- The genome search was rewritten to keep the stricter check fast.
-- Next to the results you read, for example, *Checked against Human (GRCh38): dropped 14 primers that amplify elsewhere*, or that there was nothing to drop. Getting the same pairs with and without a genome is normal when they are already unique.
-- With *Human (GRCh38)* pairs are also checked against the human RefSeq transcripts, counting the sites that Primer-BLAST reports. Primer-BLAST still lists the other splice variants of your own gene unless *Allow splice variants* is ticked. Where no pair passes the full check, the app shows pairs that pass a weaker one and warns that Primer-BLAST may show other products.
-- The app downloads the human genome, the human transcripts and *E. coli* from NCBI once (873 MB and 136 MB for human; about 1.7 GB of free disk while it works, 1 GB afterwards). If you already have the genome, only the transcripts are downloaded; until they arrive, runs use the genome alone and say so. Choose a genome, or your own FASTA file, under *Reference genome*.
+- **Tm as Primer-BLAST shows it.** The Tm limits are judged at 50 mM Na⁺, 1.5 mM Mg²⁺, 0.6 mM dNTP and 50 nM primer. With the qPCR settings the old Tm, computed in the master mix, looked about 3.5 °C higher. *qPCR settings* now ask for 59 to 61 °C, at most 1 °C apart. The Tm in your mix is in the details of each pair.
+- **No palindromes or sticky 3' ends.** Self-complementarity is at most 4 (2 at the 3' end), complementarity between the two primers at most 5 (2 at the 3' end), on the scale Primer-BLAST uses.
+- **At most 3 G/C in the last 5 bases**, and at least one at the very end.
+- These rules also decide the ranking, with GC close to 50 %. The values are in the details of each pair, in the TSV file and in the PDF.
+- The genome check is unchanged. Where no pair meets every rule, the app relaxes one step at a time and says what it relaxed.
 
 Download one file under **Assets** and open it:
 

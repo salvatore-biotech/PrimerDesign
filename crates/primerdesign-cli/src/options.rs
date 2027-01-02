@@ -170,11 +170,18 @@ pub(crate) struct DesignArgs {
     pub chemistry: ChemistryArgs,
     #[arg(long, value_enum, default_value = "taq")]
     pub polymerase: Polymerase,
-    /// Starting values for qPCR: product 70-150, Tm 58/60/62, GC 40/50/60,
-    /// Tm difference 2, Mg2+ 3 mM. Other options win; adapt salts and dNTP to
-    /// your master mix.
+    /// Starting values for qPCR: product 70-150, Tm 59/60/61, GC 40/50/60,
+    /// Tm difference 1, Mg2+ 3 mM, and --strict. Other options win; adapt
+    /// salts and dNTP to your master mix.
     #[arg(long)]
     pub qpcr: bool,
+    /// Strict primer rules: at most 3 G/C in the last 5 bases and limited
+    /// complementarity; Tm at 50 mM Na+, 1.5 mM Mg2+, 0.6 mM dNTP, 50 nM.
+    #[arg(long)]
+    pub strict: bool,
+    /// Turn off the rules that --qpcr turns on.
+    #[arg(long, conflicts_with = "strict")]
+    pub no_strict: bool,
     #[arg(long)]
     pub min_size: Option<usize>,
     #[arg(long)]

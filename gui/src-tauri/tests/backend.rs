@@ -248,3 +248,55 @@ fn the_window_names_its_reference() {
         primerdesign_gui::Reference::File(_)
     ));
 }
+
+// Pairs obey the quality rules and say by how much; exports list that at the end.
+#[test]
+fn quality_rules_are_met_and_reported() {
+    let got = design(&request("taq"), &AtomicBool::new(false), None).unwrap();
+    assert!(!got.pairs.is_empty());
+    assert!(!got.warnings.iter().any(|w| w.contains("quality rule")));
+    for p in &got.pairs {
+        assert!(p.self_any.iter().all(|&s| s <= 4), "{:?}", p.self_any);
+        assert!(p.self_end.iter().all(|&s| s <= 2), "{:?}", p.self_end);
+        assert!(p.cross[0] <= 5 && p.cross[1] <= 2, "{:?}", p.cross);
+        for (primer, end_gc) in [&p.left, &p.right].into_iter().zip(p.end_gc) {
+            let tail = &primer[primer.len() - 5..];
+            assert_eq!(end_gc, tail.matches(['G', 'C']).count());
+            assert!(end_gc <= 3, "{primer}");
+        }
+        // 250 nM primer and 50 mM K+ melt higher than Primer-BLAST's 50 nM.
+        for (mix, shown) in p.reaction_tm.into_iter().zip(p.tm) {
+            assert!(mix > shown && mix < shown + 10.0, "{mix} {shown}");
+        }
+    }
+    let tsv = export("tsv", &got.id, &got.pairs).unwrap();
+    let mut lines = tsv.lines();
+    let header = lines.next().unwrap();
+    assert!(header.contains("\tpenalty\tforward_tm_mix\t"), "{header}");
+    assert!(header.ends_with("\treverse_end_gc"), "{header}");
+    let columns = header.split('\t').count();
+    assert!(lines.all(|l| l.split('\t').count() == columns));
+}
+
+// With no pair under the rules, they give way a little and a warning says so.
+#[test]
+fn rules_are_relaxed_only_when_no_pair_is_found() {
+    let mut request = request("taq");
+    request.targets = String::new();
+    // No primer has exactly this Tm: only the wider window of the second try
+    // holds any.
+    request.tm = [60.0; 3];
+    let warned = |w: &String| w.contains("No pair meets every quality rule");
+    let got = design(&request, &AtomicBool::new(false), None).unwrap();
+    assert!(!got.pairs.is_empty());
+    assert_eq!(got.warnings.iter().filter(|w| warned(w)).count(), 1);
+    for p in &got.pairs {
+        assert!(p.tm.iter().all(|t| (59.0..=61.0).contains(t)), "{:?}", p.tm);
+        assert!(p.self_any.iter().all(|&s| s <= 6) && p.self_end.iter().all(|&s| s <= 3));
+        assert!(p.cross[0] <= 6 && p.cross[1] <= 3);
+    }
+    // Nothing to relax into: no pair and no claim about any.
+    request.tm = [90.0; 3];
+    let none = design(&request, &AtomicBool::new(false), None).unwrap();
+    assert!(none.pairs.is_empty() && !none.warnings.iter().any(warned));
+}

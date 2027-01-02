@@ -125,6 +125,11 @@ margin is small. Both tools still have errors of several degrees.
   ([Ke et al. 2025](https://doi.org/10.1038/s41467-025-60455-4)): +1.0 kcal/mol
   for special tetraloops closed by A·T, −1.0 kcal/mol for loops whose first and
   last bases are G·C or C·G.
+- **Strict primer quality, as Primer-BLAST measures it.** In the app and with
+  `--strict` or `--qpcr`, Tm limits hold at Primer-BLAST's own conditions, each
+  primer has at most 3 G/C in its last five bases, and self-complementarity is at
+  most 4, or 2 at the 3' end (Primer3's defaults are 8 and 3). The same criteria
+  rank the pairs, so a unique pair is not picked at the expense of its quality.
 - **Unique in the genome.** Good thermodynamics do not make a primer pair unique.
   Give a reference FASTA (`--reference`, or *Reference genome* in the app) and
   every pair that could amplify something else is dropped, the criterion of
@@ -138,7 +143,9 @@ margin is small. Both tools still have errors of several degrees.
   only splice variants of one gene are allowed. Checked with BLAST+ itself, none of
   the 30 pairs designed on the mRNAs of MMP9, TP53, IL6, MMP2, LDHA and ACTB has a
   product in another place of the genome or in another gene's transcripts. Of 30 pairs
-  from Primer3 on the same templates with similar settings, 1 has none. The search
+  from Primer3 on the same templates with similar settings, 1 has none. With the
+  stricter qPCR rules the app finds 25 pairs on them (5 on four genes, 3 and 2 on
+  LDHA and ACTB, which have many pseudogenes), again none with such a product. The search
   compares every position on both strands, so it cannot miss a site, and needs no
   index: on the whole human genome (hg38, 3.1 Gb) a design takes 10 to 40 s for
   most genes, file reading included, with 1.1 GB of memory on 4 cores; on *E. coli* 0.04 s. Primer3
@@ -247,7 +254,7 @@ wasm-bindgen --target nodejs --out-dir pkg target/wasm32-unknown-unknown/release
 A [Tauri](https://tauri.app) app with an English interface: paste a sequence and
 get the primer pairs with amplicon map, hairpin and dimer views and melting
 curves, with optional qPCR probes and a mispriming library. One tick fills in
-starting values for qPCR (product 70 to 150 bp, Tm 58/60/62 °C, GC 40/50/60 %,
+starting values for qPCR (product 70 to 150 bp, Tm 59/60/61 °C, GC 40/50/60 %,
 3 mM Mg²⁺): **adapt Mg²⁺, salts and dNTP to your master mix.** Results are exported
 as CSV, TSV, FASTA or PDF. Everything runs on your computer.
 

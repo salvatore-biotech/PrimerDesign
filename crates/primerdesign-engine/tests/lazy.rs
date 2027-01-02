@@ -3,13 +3,14 @@
 
 #![allow(clippy::single_range_in_vec_init)] // lists that hold one range
 
-use primerdesign_core::{Chemistry, DesignConfig, DnaSequence, ProbeConfig, SeqTarget};
+use primerdesign_core::{Base, Chemistry, DesignConfig, DnaSequence, ProbeConfig, SeqTarget};
 use primerdesign_dp::{DimerScoringMode, EnergyModel, ThalScratchpad};
 use primerdesign_engine::{
     DesignResult, Designer, EngineSettings, HairpinLimit, MisprimingLibrary, OligoStats,
-    PrimerPair, Sites,
+    PrimerPair, Quality, Sites, complementarity,
 };
 use primerdesign_masker::{ReferenceScan, SnpSet};
+use primerdesign_thermo::DuplexThermo;
 
 fn random_dna(len: usize, seed: u64) -> String {
     let mut state = seed;
@@ -67,6 +68,8 @@ fn accounted(s: &OligoStats) -> u64 {
         + s.ambiguous
         + s.gc
         + s.gc_clamp
+        + s.end_gc
+        + s.self_complementarity
         + s.poly_x
         + s.tm
         + s.masked
@@ -284,6 +287,52 @@ fn short_results_from_an_extended_pool_are_not_called_optimal() {
         }
     }
     assert!(short > 3, "{short}");
+}
+
+/// With the quality rules the lazy search still returns what the exhaustive one
+/// does, and nothing that breaks them.
+#[test]
+fn quality_rules() {
+    let mut found = 0;
+    for seed in 0..30 {
+        let config = DesignConfig {
+            probe: (seed % 5 == 0).then(ProbeConfig::default),
+            ..DesignConfig::default()
+        };
+        let quality = if seed % 2 == 0 {
+            Quality::default()
+        } else {
+            Quality::relaxed()
+        };
+        let settings = EngineSettings {
+            quality: Some(quality.clone()),
+            pool_size: [5, 500][seed as usize % 3 / 2],
+            ..EngineSettings::default()
+        };
+        let sequence = random_dna(700 + 29 * seed as usize, 300 + seed);
+        same(&config, &settings, &sequence, Sites::default());
+        for pair in run(&config, &settings, &sequence, Sites::default(), false).pairs {
+            let bases = |s| DnaSequence::parse(s).unwrap().concrete().unwrap();
+            let (a, b) = (bases(&pair.left_sequence), bases(&pair.right_sequence));
+            for primer in [&a, &b] {
+                let own = complementarity(primer, primer);
+                assert!(own.any <= quality.max_self_any && own.end <= quality.max_self_end);
+                let tail = primer.iter().rev().take(5);
+                let gc = tail.filter(|x| matches!(x, Base::G | Base::C)).count();
+                assert!(gc <= quality.max_end_gc);
+            }
+            let (forward, back) = (complementarity(&a, &b), complementarity(&b, &a));
+            assert!(forward.any <= quality.max_cross_any);
+            assert!(forward.end.max(back.end) <= quality.max_cross_end);
+            for (primer, sequence) in [(pair.left, &a), (pair.right, &b)] {
+                let tm = DuplexThermo::new(sequence, &quality.tm_chemistry).unwrap();
+                assert!((f64::from(primer.tm_c) - tm.tm_c()).abs() < 1e-3);
+                assert!((57.0..=63.0).contains(&tm.tm_c()));
+            }
+            found += 1;
+        }
+    }
+    assert!(found > 50, "{found}");
 }
 
 /// Every returned primer and probe is free of hairpins at the limit.

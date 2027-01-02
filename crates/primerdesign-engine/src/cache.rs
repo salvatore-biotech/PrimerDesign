@@ -7,7 +7,8 @@ use hashbrown::HashMap;
 pub struct CompactPairEval {
     /// ΔG of the most stable duplex, 0 if none forms.
     pub dg: f32,
-    /// Bit 0: any-dimer limit broken; bit 1: 3'-end limit broken.
+    /// Bit 0: any-dimer limit broken; bit 1: 3'-end limit broken; bit 2:
+    /// complementarity limit of the quality rules broken.
     pub flags: u32,
 }
 

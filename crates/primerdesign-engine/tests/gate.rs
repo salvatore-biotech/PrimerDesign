@@ -59,6 +59,8 @@ fn rejected_and_ok(s: &OligoStats) -> u64 {
         + s.ambiguous
         + s.gc
         + s.gc_clamp
+        + s.end_gc
+        + s.self_complementarity
         + s.poly_x
         + s.tm
         + s.masked

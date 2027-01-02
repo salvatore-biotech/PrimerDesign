@@ -4,6 +4,8 @@ use primerdesign_core::{PrimerError, Result};
 use primerdesign_dp::DimerScoringMode;
 use primerdesign_masker::SiteSearch;
 
+use crate::quality::Quality;
+
 /// What a primer's melting behaviour is scored on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Objective {
@@ -73,6 +75,9 @@ pub struct EngineSettings {
     /// selection runs out of its work budget; the rejection counts then cover only what was examined. `true` checks every
     /// candidate and every pair up to `pool_size`, for complete counts.
     pub exhaustive_statistics: bool,
+    /// Strict quality rules on primers and pairs; `None` (default) applies
+    /// none and scores as the other fields say.
+    pub quality: Option<Quality>,
 }
 
 /// Conditions of the structure checks.
@@ -142,6 +147,7 @@ impl Default for EngineSettings {
             site_search: SiteSearch::default(),
             max_off_target_size: 4000,
             exhaustive_statistics: false,
+            quality: None,
         }
     }
 }
@@ -185,6 +191,9 @@ impl EngineSettings {
         }
         if self.rank_batch == 0 || self.rank_batch > 1 << 20 {
             return Err(invalid("rank_batch", "need 1..=1048576"));
+        }
+        if let Some(quality) = &self.quality {
+            quality.validate()?;
         }
         self.site_search.validate()?;
         if self.max_off_target_size == 0 || self.max_off_target_size > 100_000_000 {

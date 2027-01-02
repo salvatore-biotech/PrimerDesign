@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "primerdesign"
-version = "0.1.6"
+version = "0.1.7"
 description = "Clean-room PCR primer design"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD-PARTY-NOTICES.md"]

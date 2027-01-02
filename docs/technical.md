@@ -111,9 +111,29 @@ Allo stesso modo, un loop di 4 che inizia e finisce con G·C o C·G ha −1,0 kc
   non è indicato e i limiti lo escludono, si sposta sul limite più vicino (riga
   di comando e Boulder).
 - **Preset qPCR** (`--qpcr`, spunta nell'app): prodotto 70–150, lunghezza
-  18/20/25, Tm 58/60/62 °C, differenza di Tm 2 °C, GC 40/50/60 %, clamp 1, poly-X
-  4, K⁺ 50 mM, Mg²⁺ 3 mM, dNTP 0,8 mM. Sono valori di partenza: **Mg²⁺, sali e
+  18/20/25, Tm 59/60/61 °C, differenza di Tm 1 °C, GC 40/50/60 %, clamp 1, poly-X
+  4, K⁺ 50 mM, Mg²⁺ 3 mM, dNTP 0,8 mM e le regole di qualità qui sotto
+  (`--no-strict` le toglie). Sono valori di partenza: **Mg²⁺, sali e
   dNTP vanno adattati al master mix**. Le altre opzioni hanno la precedenza.
+- **Regole di qualità** (`EngineSettings::quality`, `--strict`; sempre attive
+  nell'app, spente di default nella libreria e nei binding):
+  - la Tm dei primer (limiti, ΔTm, Ta suggerita, obiettivo |Tm − ottimo|) si
+    calcola alle condizioni di Primer-BLAST: Na⁺ 50 mM, Mg²⁺ 1,5 mM, dNTP
+    0,6 mM, primer 50 nM, con il Mg²⁺ libero convertito in sale monovalente
+    (120·√(Mg²⁺ − dNTP)) e correzione SantaLucia; anche la Tm della sonda, con lo stesso rapporto di
+    concentrazione. Le condizioni della reazione restano per le forcine
+    e le curve di melting;
+  - al massimo 3 G/C nelle ultime cinque basi;
+  - complementarità (+1 appaiamento, −1 mismatch, −2 per base in gap) al massimo
+    4 in un punto qualsiasi e 2 al 3' per il primer con se stesso, 5 e 2 tra i due
+    primer;
+  - penalità: 0,5 per ogni G/C oltre 2 nelle ultime cinque, 0,25 per punto di
+    self-complementarità oltre 2 e per punto al 3', GC 0,1 per punto
+    percentuale (al posto di `gc_weight`).
+  I controlli di ΔG di forcine e dimeri restano invariati. L'app, se non trova
+  nessuna coppia, prova con 6/3 per la complementarità e 1 °C in più sulla Tm
+  (e sulla differenza di Tm), poi, con un genoma, toglie la regola di BLAST, poi
+  entrambe, poi un mismatch; un avviso dice cosa.
 
 ## Masker (`primerdesign-masker`)
 

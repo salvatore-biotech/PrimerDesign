@@ -18,6 +18,7 @@ use crate::candidate::{
 };
 use crate::library::{self, MisprimingLibrary};
 use crate::probe::{Probe, Probes};
+use crate::quality::complementarity;
 use crate::select::{Conflict, select_pairs, select_within};
 use crate::settings::{EngineSettings, HairpinLimit};
 
@@ -522,6 +523,14 @@ impl Designer {
                 let mut chemistry = self.chemistry.clone();
                 chemistry.dna_nm = config.dna_nm.unwrap_or(chemistry.dna_nm);
                 chemistry.validate()?;
+                // The quality rules judge the probe's Tm where the primers',
+                // keeping the ratio of the two concentrations.
+                if let Some(q) = &self.settings.quality {
+                    let ratio = chemistry.dna_nm / self.chemistry.dna_nm;
+                    chemistry = q.tm_chemistry.clone();
+                    chemistry.dna_nm *= ratio;
+                    chemistry.validate()?;
+                }
                 let found = Probes::scan(&context, config, &chemistry, || check_cancel(cancel))?;
                 Some(found)
             }
@@ -926,6 +935,13 @@ impl Run<'_> {
     fn duplex(&self, worker: &mut Worker, a: &[Base], b: &[Base]) -> Result<CompactPairEval> {
         let settings = &self.designer.settings;
         let model = &self.designer.model;
+        if let Some(q) = &settings.quality {
+            let (forward, back) = (complementarity(a, b), complementarity(b, a));
+            if forward.any > q.max_cross_any || forward.end.max(back.end) > q.max_cross_end {
+                // Rejected without the thermodynamics: its ΔG is never read.
+                return Ok(CompactPairEval { dg: 0.0, flags: 4 });
+            }
+        }
         let any = worker.thal.dimer(model, a, b, AlignMode::Any)?;
         let dg = any.map_or(0.0, |d| d.dg);
         let mut flags = u32::from(dg < settings.min_dimer_dg);
