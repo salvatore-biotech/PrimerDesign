@@ -137,7 +137,8 @@ margin is small. Both tools still have errors of several degrees.
   either primer, face each other within 4000 bp; on transcripts (`--transcripts`)
   only splice variants of one gene are allowed. Checked with BLAST+ itself, none of
   the 30 pairs designed on the mRNAs of MMP9, TP53, IL6, MMP2, LDHA and ACTB has a
-  product in another place of the genome or in another gene's transcripts. The search
+  product in another place of the genome or in another gene's transcripts. Of 30 pairs
+  from Primer3 on the same templates with similar settings, 1 has none. The search
   compares every position on both strands, so it cannot miss a site, and needs no
   index: on the whole human genome (hg38, 3.1 Gb) a design takes 10 to 40 s for
   most genes, file reading included, with 1.1 GB of memory on 4 cores; on *E. coli* 0.04 s. Primer3
@@ -206,6 +207,7 @@ primerdesign design template.fa --gc-clamp 2 --max-poly-x 3 --opt-gc 50
 primerdesign design template.fa --probe                 # primers and qPCR probe
 primerdesign design template.fa --mispriming-library repeats.fa
 primerdesign design template.fa --reference genome.fa.gz # drop pairs that amplify elsewhere
+primerdesign design template.fa --reference genome.fa.gz --transcripts rna.fna.gz # and in other genes' RNA
 primerdesign tm ACGTTGCAAGGCTAACGT --ta 55
 primerdesign thal PRIMER1 PRIMER2 --mode end3           # dimers and hairpins
 primerdesign melt SEQUENCE --from 70 --to 100 --step 0.5
@@ -346,9 +348,9 @@ project is dual licensed as above, without additional terms.
   nearly every pair by chance in a human-sized genome. The check imitates Primer-BLAST
   and has not been compared with the NCBI site itself. Genes with many
   pseudogenes (GAPDH) may have no pair that passes: the app then offers pairs that pass
-  a weaker check (4, then 3 mismatches, without the Primer-BLAST sites) and warns. In a
-  transcriptome, splice variants of the same gene count as unintended products: use
-  the genome, or one transcript per gene.
+  a weaker check (4, then 3 mismatches, without the Primer-BLAST sites) and warns. Give
+  a transcriptome with `--transcripts`, not `--reference`, which would count the splice
+  variants of one gene as unintended products.
 - **Not compared with experiments:** melting curves.
 - **Approximations:** with only a trace of free Mg²⁺ the Tm is about 1.5 °C below
   the value without Mg²⁺; the Q5 and Phusion presets do not reproduce the NEB
